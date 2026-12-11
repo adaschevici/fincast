@@ -30,6 +30,8 @@ pub struct Config {
     pub output: Option<PathBuf>,
     /// Where the tools run: `host` (default) or `container`.
     pub tools: Option<ToolsMode>,
+    /// Browser for `fincast login`: a known name or the path of its program.
+    pub browser: Option<String>,
     /// Path to yt-dlp.
     pub yt_dlp: Option<PathBuf>,
     /// Path to ffmpeg.

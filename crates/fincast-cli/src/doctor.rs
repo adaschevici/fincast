@@ -172,6 +172,18 @@ pub async fn run(config: &Config) -> anyhow::Result<Outcome> {
     );
     let cookies = std::env::var_os("FINCAST_COOKIES").is_some_and(|value| !value.is_empty())
         || std::env::var_os("FINCAST_COOKIES_FILE").is_some_and(|value| !value.is_empty());
+    match crate::login::saved().as_slice() {
+        [] => println!(
+            "[info]  logins: none (optional; `fincast login youtube` makes a separate one for fincast)"
+        ),
+        saved => {
+            let names: Vec<&str> = saved.iter().map(|(site, _)| site.label()).collect();
+            println!(
+                "[info]  logins: {} (used for that site's links only)",
+                names.join(", ")
+            );
+        }
+    }
     println!(
         "[info]  cookies: {}",
         if cookies {

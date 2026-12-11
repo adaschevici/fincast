@@ -11,7 +11,7 @@ use fincast_core::{
 
 use crate::args::ConvertArgs;
 use crate::config::Config;
-use crate::context::{COOKIES_COPY, Session, arrange_options, collect_urls, now_unix};
+use crate::context::{COOKIES_PREFIX, Session, arrange_options, collect_urls, now_unix};
 use crate::outcome::Outcome;
 use crate::progress::Progress;
 use crate::sink::{DirSink, open_folder, save_manifest};
@@ -281,7 +281,11 @@ impl Job<'_> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if entry.file_name() == COOKIES_COPY {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(COOKIES_PREFIX)
+            {
                 // Needed by yt-dlp for the next item.
                 continue;
             }

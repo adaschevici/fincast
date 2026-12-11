@@ -12,6 +12,12 @@ shipped with them.
 - Any new dependency must be named in its pull request with its license,
   maintenance state and (for `fincast-core`) WebAssembly support.
 
+Two dependencies bring code in other languages or licences into the `fincast`
+binary; both are permissive: `rusqlite` (MIT) compiles **SQLite** itself
+(public domain) into the binary, to read the cookie database of the temporary
+Firefox profile in `fincast login`; `command-fds` (Apache-2.0) passes the
+debugging pipe to Chromium-based browsers.
+
 ## External programs (not part of fincast)
 
 fincast starts these as separate processes. They are installed by the user (or
@@ -23,6 +29,7 @@ user's own machine) and are **not** distributed with fincast:
 | yt-dlp | Unlicense (some bundled builds include GPL components) | Used for resolving and downloading. |
 | ffmpeg / ffprobe | LGPL-2.1+ or GPL, depending on the build | Used for decoding and MP3 encoding. MP3 encoding uses the build's `libmp3lame` (LAME, LGPL). |
 | Deno | MIT | JavaScript runtime yt-dlp uses for YouTube. fincast never calls it itself. |
+| Firefox, Chrome and other browsers | various | `fincast login` starts the user's own installed browser on a temporary profile. |
 
 Running a separate program does not make fincast a derived work of it, so
 these do not affect fincast's license.

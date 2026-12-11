@@ -1,0 +1,108 @@
+# A separate login for fincast
+
+Some content needs a signed-in account: age-restricted or members-only
+videos, private playlists, and sometimes plain YouTube when it asks to "sign
+in to confirm you're not a bot". yt-dlp can use an account's cookies for that.
+
+Handing a download tool the cookies of the browser you use every day would
+give it your real, long-lived sessions. `fincast login` avoids that: you log
+in again, in a browser profile that is new, empty and temporary. That creates
+a **separate session**. Only that session's cookies, for that one site, are
+kept for fincast.
+
+```
+fincast login youtube        # or: fincast login linkedin
+```
+
+1. A browser window opens on a new, empty profile, at the site's own login page.
+2. You log in there as you normally would.
+3. You go back to the terminal and press Enter.
+4. fincast saves the cookies of that site, closes the window and deletes the
+   temporary profile.
+
+From then on fincast uses the login for links to that site, and only those.
+
+```
+fincast convert https://www.youtube.com/playlist?list=...   # uses the YouTube login
+fincast convert <URL> --no-login                            # skips saved logins once
+fincast logout youtube                                      # removes it (logout alone: all)
+fincast doctor                                              # lists saved logins
+```
+
+## What this protects
+
+- **Your everyday browser is never read.** fincast does not open your normal
+  profile, and it never uses yt-dlp's `--cookies-from-browser`.
+- **The login is scoped to the site.** For YouTube only `youtube.com` cookies
+  are saved; the `google.com` cookies of the same login, which would reach the
+  rest of your Google account, are discarded together with the temporary profile.
+- **Each link gets only its own site's cookies.** A podcast feed or a LinkedIn
+  link never sees the YouTube login.
+- **You can revoke it on its own.** The new session shows up as a separate
+  device/session in your account's security settings. Ending it there does not
+  touch your normal browser's session, and the other way round.
+- **With `--tools container`**, yt-dlp gets a private copy of the login inside
+  its scratch folder and can see nothing else of your computer.
+
+The saved login is a file only you can read (`logins/youtube.cookies.txt` next
+to the config file; `fincast doctor` shows where). It is a login: do not share
+it or commit it.
+
+## Which browser
+
+Firefox is used if it is installed, otherwise Chrome, Chromium, Brave or
+Edge. Choose with `--browser firefox` (or `chrome`, `chromium`, `brave`,
+`edge`, or the path of a browser's program), or once in the config file:
+
+```toml
+browser = "firefox"
+```
+
+The browser is only a window to log in with. It runs as a separate instance,
+so your normal browser can stay open, and it does not matter which browser you
+use day to day.
+
+How the cookies get from the window to fincast differs, because the browsers
+store them differently:
+
+| | Firefox and relatives | Chrome, Chromium, Brave, Edge |
+|---|---|---|
+| Started as | a normal Firefox with `--profile <temporary folder>` | a normal browser with `--user-data-dir=<temporary folder>` |
+| While you log in | nothing is attached to it | nothing is attached to it |
+| After you press Enter | fincast reads a copy of the temporary profile's cookie database | fincast asks the browser for its cookies over a private pipe (no network port), because Chromium encrypts its database |
+
+There is no browser-independent way to do this that the sites accept: a login
+window embedded in fincast itself is exactly what Google refuses to sign in
+to, and fincast does not disguise itself to get around that.
+
+## Limits and things to know
+
+- **Not yet tried with real accounts.** The flow is tested with a real Chrome
+  and a stand-in Firefox against a local test page, because the development
+  sandbox cannot reach YouTube or LinkedIn. Please report what happens on the
+  first real login (see the checklist below).
+- **If a site refuses the login in that window**, fincast does not work around
+  it. The manual route still works: log in in a private window of your browser,
+  export that site's cookies as `cookies.txt`, close the window, and pass
+  `--cookies FILE`.
+- **Your account is still your account.** Sites can restrict accounts that are
+  used with download tools. Use the login for content you are allowed to keep
+  a personal offline copy of, and consider a secondary account for YouTube.
+- **Sessions end.** When the site logs the session out, downloads fail with a
+  sign-in message; run `fincast login` again.
+- `fincast logout` deletes the file. The session itself exists on the site's
+  side until it expires or you end it in your account's security settings.
+- Not on Windows yet. On Linux, a Firefox installed as a snap may not be able
+  to use the temporary profile; pass `--browser` with another browser.
+- On the GitHub Action, keep using the `FINCAST_COOKIES` secret; there is no
+  browser there to log in with.
+
+## To verify with a real account
+
+- [ ] `fincast login youtube` with Firefox: the Google sign-in works in the
+      new window and ends on a plain text page (`robots.txt`).
+- [ ] Pressing Enter saves a login, and the window closes by itself.
+- [ ] `fincast convert` of a video that needs sign-in works with it.
+- [ ] The same with `--browser chrome`, if you use one.
+- [ ] `fincast login linkedin`, and a LinkedIn post that needs sign-in.
+- [ ] The login keeps working over several days without logging in again.

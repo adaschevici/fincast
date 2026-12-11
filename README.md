@@ -94,6 +94,8 @@ fincast convert <URL>...     # download, convert, tag and name
 fincast sync                 # copy the output onto the device in play order
 fincast doctor               # check tools, device and configuration
 fincast update-ytdlp         # update yt-dlp (with --tools container: rebuild the image)
+fincast login youtube        # a separate login just for fincast (also: linkedin)
+fincast logout youtube       # remove it again
 ```
 
 ### Supported links
@@ -123,6 +125,7 @@ fincast update-ytdlp         # update yt-dlp (with --tools container: rebuild th
 | `--collection NAME` | Put everything into one folder called NAME. |
 | `--from-file FILE` | Read URLs from a file, one per line. |
 | `--cookies FILE` | Opt in to **your own** cookies for content your account can already see. |
+| `--no-login` | Do not use the logins saved by `fincast login` for this run. |
 | `--force` | Convert again even if the folder's manifest already lists the item. |
 | `--backend auto\|native\|ytdlp` | Which backend to use. Only yt-dlp exists so far; `auto` picks it. |
 
@@ -148,6 +151,20 @@ happen. Eject the drive safely before unplugging.
 
 Whether your device really plays in copy order is the one thing fincast cannot
 check for you. Please see [docs/device-notes.md](docs/device-notes.md).
+
+### Content that needs a signed-in account
+
+```
+fincast login youtube
+```
+
+opens a browser (Firefox if you have it, otherwise Chrome, Chromium, Brave or
+Edge) on a **new, empty, temporary profile**. You log in there, press Enter in
+the terminal, and fincast keeps that new session's cookies for the one site.
+The browser profile you use every day is never read, so the session you
+normally browse with is not available to yt-dlp or any other tool fincast
+runs. The login is used for that site's links only. Details and limits:
+[docs/login.md](docs/login.md).
 
 ## GitHub Action
 
@@ -184,8 +201,9 @@ get around it.
 - **No DRM circumvention, ever.** Spotify audio, Apple Podcasts Subscriptions,
   and DRM-protected video are refused with an explanation (exit code 3).
 - **No evasion** of bot checks, rate limits, logins, paywalls or age gates.
-  Your own cookies are supported, opt-in, for content your account can already
-  play. They are never logged.
+  Your own login is supported, opt-in, for content your account can already
+  play: a separate one made with `fincast login`, or a cookies file you pass.
+  Cookies are never logged, and fincast never reads your browser's own profile.
 - YouTube's and LinkedIn's terms restrict downloading. Use fincast only for
   content you are allowed to keep a personal offline copy of.
 
@@ -196,6 +214,7 @@ Optional `config.toml` (its location is shown by `fincast doctor`):
 ```toml
 profile = "speech"          # default --profile
 tools = "container"         # run yt-dlp, ffmpeg and Deno in a container (default "host")
+browser = "firefox"         # browser for `fincast login` (default: first one found)
 output = "/Users/me/Swim"   # default output directory
 yt_dlp = "/opt/bin/yt-dlp"  # tool paths for "host", if not on PATH
 ffmpeg = "/opt/bin/ffmpeg"

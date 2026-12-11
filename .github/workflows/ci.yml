@@ -55,6 +55,10 @@ jobs:
           echo "FINCAST_REQUIRE_FFMPEG=1" >> "$GITHUB_ENV"
       # Default tests never touch the network.
       - run: cargo test --workspace --locked
+      # `fincast login` against the runner's real Chrome and a local page.
+      - name: Login flow with a real Chrome
+        if: runner.os == 'Linux'
+        run: cargo test -p fincast-cli --locked --test cli -- --ignored real_chrome
 
   wasm:
     name: wasm32 check (fincast-core)

@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 authors = ["The fincast contributors"]
 
@@ -17,12 +17,14 @@ fincast-ytdlp = { path = "crates/fincast-ytdlp", version = "0.1.0" }
 
 anyhow = "1"
 async-trait = "0.1"
+command-fds = "0.3"
 clap = { version = "4.6", features = ["derive", "env"] }
 deunicode = "1.6"
 id3 = { version = "1.17", default-features = false }
 indicatif = "0.18"
 reqwest = { version = "0.13", default-features = false, features = ["default-tls", "json", "system-proxy"] }
 serde = { version = "1", features = ["derive"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 serde_json = "1"
 symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
 tempfile = "3"

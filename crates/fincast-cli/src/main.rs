@@ -8,6 +8,7 @@ mod context;
 mod convert;
 mod device;
 mod doctor;
+mod login;
 mod outcome;
 mod plan;
 mod progress;
@@ -46,6 +47,8 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
         Command::Sync(args) => sync::run(args, &config),
         Command::Doctor => doctor::run(&config).await,
         Command::UpdateYtdlp => doctor::update_ytdlp(&config).await,
+        Command::Login(args) => login::run(&args, &config),
+        Command::Logout(args) => login::logout(&args),
     }
 }
 

@@ -222,7 +222,8 @@ fincast install-native-host      # register the extension's native messaging hos
 fincast --native-messaging       # stdio JSON protocol used by the extension
 ```
 
-Also: `fincast update-ytdlp`, `convert --from-file FILE`, `--collection NAME`, `--force`, and
+Also: `fincast login <youtube|linkedin> [--browser NAME|PATH]`, `fincast logout [SITE]`,
+`--no-login`, `fincast update-ytdlp`, `convert --from-file FILE`, `--collection NAME`, `--force`, and
 `sync --dry-run` / `--rebuild`. `--cover`, `install-native-host` and `--native-messaging` are not
 implemented yet (the tagger supports covers; the other two arrive with the extension in phase 3).
 
@@ -351,6 +352,27 @@ Phases 0 and 1 are implemented (first version, December 2026). Decisions taken a
     `exec` is the optimisation to consider if that hurts.
   - `scripts/fincast-docker.sh` + the root `Dockerfile` are the secondary route (fincast inside
     the container too, for hosts without Rust). Keep the script working under macOS's bash 3.2.
+- **Cookies come from a fresh login, never from the user's everyday browser** (decided by the maintainer,
+  December 2026: the user's existing sessions must not be available to any third-party executable).
+  `fincast login <site>` (`fincast-cli::login`) starts the user's installed browser on a new,
+  empty, temporary profile inside fincast's `logins/` folder, waits for Enter, saves that
+  session's cookies as `logins/<site>.cookies.txt` (mode 0600) and deletes the profile. Rules:
+  - Never read a profile the user browses with, and never use yt-dlp's `--cookies-from-browser`.
+  - Do not assume a browser: Firefox is tried first, then Chrome, Chromium, Brave, Edge;
+    `--browser` or config `browser` chooses. Firefox family: read a copy of the profile's
+    `cookies.sqlite` (rusqlite, bundled SQLite), nothing attached to the browser. Chromium
+    family: `--remote-debugging-pipe` and `Storage.getCookies`, used only after the user
+    confirms (the cookie database is encrypted; no network port is opened).
+  - No embedded login window and no disguising of the browser: Google refuses those, and
+    working around that would break the no-evasion rule. If a site refuses the login, say so
+    and point to `--cookies FILE`.
+  - Keep only the site's own cookie domains (YouTube: `youtube.com`, not `google.com`), and a
+    login counts only when a marker cookie is present.
+  - A saved login is passed to yt-dlp only for links to that site's hosts
+    (`YtDlp::with_site_cookies`); explicit `--cookies` wins; `--no-login` skips logins. Making
+    the login is the user's opt-in.
+  - Not verified with real accounts yet (sandbox cannot reach the sites): see the checklist in
+    `docs/login.md`. Unix only for now.
 - **yt-dlp needs a JavaScript runtime for YouTube.** fincast relies on yt-dlp finding Deno on
   PATH; the image and the Action install it, and `doctor` reports it.
 - Fixtures under `fixtures/ytdlp/` for YouTube, LinkedIn and Apple episodes are hand-written;

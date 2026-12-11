@@ -19,9 +19,10 @@ use tempfile::{NamedTempFile, TempDir};
 use crate::args::SelectArgs;
 use crate::config::{Config, ToolsMode};
 use crate::container::Engine;
+use crate::login;
 
-/// Name of the cookies copy inside the scratch directory (container mode).
-pub const COOKIES_COPY: &str = "cookies.txt";
+/// Cookies copies inside the scratch directory (container mode) start with this.
+pub const COOKIES_PREFIX: &str = "cookies";
 
 /// Where the external programs are.
 #[derive(Debug, Clone)]
@@ -99,10 +100,10 @@ impl Tools {
 
 /// Copies the cookies into the scratch directory, readable by the owner only,
 /// because that directory is all the container can see.
-fn share_cookies(source: &Path, work: &Path) -> anyhow::Result<PathBuf> {
+fn share_cookies(source: &Path, work: &Path, name: &str) -> anyhow::Result<PathBuf> {
     let content = std::fs::read(source)
         .with_context(|| format!("could not read the cookies file {}", source.display()))?;
-    let copy = work.join(COOKIES_COPY);
+    let copy = work.join(format!("{COOKIES_PREFIX}{name}.txt"));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -190,16 +191,29 @@ impl Session {
         let work =
             TempDir::with_prefix("fincast-").context("could not create a scratch directory")?;
         let mut cookies_path = cookies.path();
+        // Logins made with `fincast login` apply to their own site's links
+        // only, and not at all when cookies were given explicitly.
+        let mut site_cookies: Vec<(Vec<String>, PathBuf)> = Vec::new();
+        if cookies_path.is_none() && !select.no_login {
+            for (site, file) in login::saved() {
+                tracing::info!("using your fincast login for {} links", site.label());
+                site_cookies.push((site.url_hosts(), file));
+            }
+        }
         if let Some(engine) = &tools.container {
             engine.ensure_ready()?;
             if let Some(path) = &cookies_path {
-                cookies_path = Some(share_cookies(path, work.path())?);
+                cookies_path = Some(share_cookies(path, work.path(), "")?);
+            }
+            for (index, (_, file)) in site_cookies.iter_mut().enumerate() {
+                *file = share_cookies(file, work.path(), &format!("-login-{index}"))?;
             }
         }
         let ytdlp = || {
             tools
                 .ytdlp_in(work.path())
                 .with_cookies(cookies_path.clone())
+                .with_site_cookies(site_cookies.clone())
         };
         let router = Router::new(select.backend.into())
             .with_resolver(Box::new(ytdlp()))

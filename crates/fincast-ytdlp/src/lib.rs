@@ -36,6 +36,7 @@ pub struct YtDlp {
     program: PathBuf,
     launcher: Option<(PathBuf, Vec<OsString>)>,
     cookies: Option<PathBuf>,
+    site_cookies: Vec<(Vec<String>, PathBuf)>,
     work_dir: PathBuf,
     downloads: Cell<u32>,
 }
@@ -54,6 +55,7 @@ impl YtDlp {
             program: program.into(),
             launcher: None,
             cookies: None,
+            site_cookies: Vec::new(),
             work_dir: work_dir.into(),
             downloads: Cell::new(0),
         }
@@ -63,6 +65,30 @@ impl YtDlp {
     pub fn with_cookies(mut self, cookies: Option<PathBuf>) -> YtDlp {
         self.cookies = cookies;
         self
+    }
+
+    /// Cookies files that are only used for links to certain hosts: each entry
+    /// lists hosts (subdomains included) and the file for them. A file given
+    /// with [`YtDlp::with_cookies`] wins for every link.
+    pub fn with_site_cookies(mut self, site_cookies: Vec<(Vec<String>, PathBuf)>) -> YtDlp {
+        self.site_cookies = site_cookies;
+        self
+    }
+
+    /// The cookies file yt-dlp gets for `url`, if any.
+    fn cookies_for(&self, url: Option<&str>) -> Option<&Path> {
+        if let Some(cookies) = &self.cookies {
+            return Some(cookies);
+        }
+        let host = url::Url::parse(url?).ok()?.host_str()?.to_ascii_lowercase();
+        self.site_cookies
+            .iter()
+            .find(|(hosts, _)| {
+                hosts
+                    .iter()
+                    .any(|site| host == *site || host.ends_with(&format!(".{site}")))
+            })
+            .map(|(_, file)| file.as_path())
     }
 
     /// Starts yt-dlp through another program instead of directly: the command
@@ -81,7 +107,7 @@ impl YtDlp {
 
     /// `yt-dlp --version`, e.g. `2026.12.06`.
     pub async fn version(&self) -> Result<String> {
-        let output = self.run(vec!["--version".into()], false).await?;
+        let output = self.run(vec!["--version".into()], None).await?;
         if !output.success {
             return Err(Error::Tool(format!(
                 "{} --version failed: {}",
@@ -94,7 +120,7 @@ impl YtDlp {
 
     /// Runs yt-dlp's own updater (`yt-dlp -U`) and returns what it printed.
     pub async fn self_update(&self) -> Result<String> {
-        let output = self.run(vec!["-U".into()], false).await?;
+        let output = self.run(vec!["-U".into()], None).await?;
         let text = format!("{}{}", output.stdout, output.stderr)
             .trim()
             .to_owned();
@@ -105,21 +131,23 @@ impl YtDlp {
         }
     }
 
-    fn base_args(&self) -> Vec<OsString> {
+    fn base_args(&self, url: &str) -> Vec<OsString> {
         // Ignore the user's yt-dlp config so runs are reproducible.
         let mut args: Vec<OsString> = vec![
             "--ignore-config".into(),
             "--no-warnings".into(),
             "--no-progress".into(),
         ];
-        if let Some(cookies) = &self.cookies {
+        if let Some(cookies) = self.cookies_for(Some(url)) {
             args.push("--cookies".into());
-            args.push(cookies.clone().into());
+            args.push(cookies.into());
         }
         args
     }
 
-    async fn run(&self, args: Vec<OsString>, with_base: bool) -> Result<RunOutput> {
+    /// Runs yt-dlp. `url` is the link the run is about; it selects the base
+    /// arguments and the cookies. Without one, yt-dlp gets `args` only.
+    async fn run(&self, args: Vec<OsString>, url: Option<&str>) -> Result<RunOutput> {
         let mut command = match &self.launcher {
             Some((launcher, launcher_args)) => {
                 let mut command = Command::new(launcher);
@@ -128,8 +156,8 @@ impl YtDlp {
             }
             None => Command::new(&self.program),
         };
-        if with_base {
-            command.args(self.base_args());
+        if let Some(url) = url {
+            command.args(self.base_args(url));
         }
         command.args(&args).stdin(Stdio::null()).kill_on_drop(true);
         // The cookies path is not secret but there is no reason to log it.
@@ -171,7 +199,7 @@ impl Resolver for YtDlp {
             "--".into(),
             source.url.clone().into(),
         ];
-        let output = self.run(args, true).await?;
+        let output = self.run(args, Some(&source.url)).await?;
         if !output.success {
             return Err(map_failure(&output.stderr));
         }
@@ -206,7 +234,7 @@ impl Acquirer for YtDlp {
             "--".into(),
             item.media_url.clone().into(),
         ];
-        let output = self.run(args, true).await?;
+        let output = self.run(args, Some(&item.media_url)).await?;
         if !output.success {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(map_failure(&output.stderr));

@@ -1233,3 +1233,281 @@ fn doctor_and_update_work_in_container_mode() {
         text(&output.stderr)
     );
 }
+
+// ---- fincast login ----------------------------------------------------------
+
+/// Stand-in for Firefox: "logs in" by putting a prepared cookie database into
+/// the profile it was started on, then runs until it is asked to quit.
+const FAKE_FIREFOX: &str = r#"#!/bin/sh
+profile=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --profile) shift; profile=$1 ;;
+  esac
+  shift
+done
+[ -f "$profile/user.js" ] || exit 9
+printf '%s\n' "$profile" > "$FAKE_FIREFOX_PROFILE_LOG"
+cp "$FAKE_FIREFOX_DB" "$profile/cookies.sqlite"
+trap 'exit 0' TERM
+while :; do sleep 1; done
+"#;
+
+/// A Firefox cookie database with the given (host, name, value) rows.
+fn firefox_database(path: &Path, rows: &[(&str, &str, &str)]) {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, originAttributes TEXT NOT NULL \
+             DEFAULT '', name TEXT, value TEXT, host TEXT, path TEXT, expiry INTEGER, \
+             isSecure INTEGER, isHttpOnly INTEGER);",
+        )
+        .unwrap();
+    for (host, name, value) in rows {
+        connection
+            .execute(
+                "INSERT INTO moz_cookies (name, value, host, path, expiry, isSecure, isHttpOnly) \
+                 VALUES (?1, ?2, ?3, '/', 1900000000, 1, 0)",
+                rusqlite::params![name, value, host],
+            )
+            .unwrap();
+    }
+}
+
+impl Sandbox {
+    /// `fincast login youtube` with the stand-in Firefox and `answer` typed on the terminal.
+    fn login(&self, rows: &[(&str, &str, &str)], answer: &str) -> Output {
+        use std::io::Write;
+        let firefox = self.dir.path().join("firefox");
+        std::fs::write(&firefox, FAKE_FIREFOX).unwrap();
+        std::fs::set_permissions(&firefox, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let database = self.dir.path().join("prepared-cookies.sqlite");
+        let _ = std::fs::remove_file(&database);
+        firefox_database(&database, rows);
+        let mut child = self
+            .command("youtube-playlist.json")
+            .args(["login", "youtube", "--browser"])
+            .arg(&firefox)
+            .env("FAKE_FIREFOX_DB", &database)
+            .env(
+                "FAKE_FIREFOX_PROFILE_LOG",
+                self.dir.path().join("profile.log"),
+            )
+            .env("FINCAST_LOGIN_SETTLE_SECS", "2")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Give the "browser" a moment to start before "pressing Enter".
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(answer.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    fn login_file(&self) -> PathBuf {
+        self.dir.path().join("logins/youtube.cookies.txt")
+    }
+
+    /// The temporary browser profile the last login used.
+    fn login_profile(&self) -> PathBuf {
+        PathBuf::from(
+            std::fs::read_to_string(self.dir.path().join("profile.log"))
+                .unwrap()
+                .trim(),
+        )
+    }
+
+    fn ytdlp_log(&self) -> String {
+        std::fs::read_to_string(self.log()).unwrap_or_default()
+    }
+}
+
+#[test]
+fn login_keeps_only_the_new_sessions_site_cookies_and_uses_them_per_site() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.login(
+        &[
+            (".youtube.com", "SAPISID", "YT-SECRET-1"),
+            (".youtube.com", "LOGIN_INFO", "YT-SECRET-2"),
+            (".google.com", "SID", "GOOGLE-ACCOUNT-SECRET"),
+            ("accounts.google.com", "LSID", "GOOGLE-ACCOUNT-SECRET"),
+        ],
+        "\n",
+    );
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("with a new, empty profile"), "{stdout}");
+    assert!(
+        stdout.contains("Saved a YouTube login for fincast: 2 cookies"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("SECRET"),
+        "cookie values are never printed: {stdout}"
+    );
+    assert!(!text(&output.stderr).contains("SECRET"));
+
+    let saved = std::fs::read_to_string(sandbox.login_file()).unwrap();
+    assert!(saved.starts_with("# Netscape HTTP Cookie File"), "{saved}");
+    assert!(saved.contains("\tSAPISID\tYT-SECRET-1"), "{saved}");
+    assert!(saved.contains("\tLOGIN_INFO\tYT-SECRET-2"), "{saved}");
+    assert!(
+        !saved.contains("google.com") && !saved.contains("GOOGLE-ACCOUNT-SECRET"),
+        "the Google account's own cookies are not kept: {saved}"
+    );
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&sandbox.login_file()), 0o600);
+    assert_eq!(mode(sandbox.login_file().parent().unwrap()), 0o700);
+
+    // The temporary profile lived in fincast's own folder and is gone.
+    let profile = sandbox.login_profile();
+    assert!(
+        profile.starts_with(sandbox.dir.path().join("logins")),
+        "{profile:?}"
+    );
+    assert!(!profile.exists(), "the temporary profile is deleted");
+
+    // YouTube links get the login; other links do not; --no-login skips it.
+    let login_arg = format!("--cookies {}", sandbox.login_file().display());
+    let plan = |arguments: &[&str]| {
+        let _ = std::fs::remove_file(sandbox.log());
+        let output = sandbox
+            .command(if arguments.contains(&FEED_URL) {
+                "rss-feed.json"
+            } else {
+                "youtube-playlist.json"
+            })
+            .arg("plan")
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        sandbox.ytdlp_log()
+    };
+    assert!(plan(&[PLAYLIST_URL]).contains(&login_arg));
+    assert!(!plan(&[FEED_URL]).contains("--cookies"));
+    assert!(!plan(&[PLAYLIST_URL, "--no-login"]).contains("--cookies"));
+
+    let doctor = sandbox
+        .command("rss-feed.json")
+        .arg("doctor")
+        .output()
+        .unwrap();
+    assert!(
+        text(&doctor.stdout).contains("[info]  logins: YouTube"),
+        "{}",
+        text(&doctor.stdout)
+    );
+
+    // In container mode the tool gets a private copy, not the saved file.
+    let output = sandbox
+        .container_command("youtube-playlist.json")
+        .args(["plan", PLAYLIST_URL])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let calls = sandbox.engine_calls().join("\n");
+    assert!(calls.contains("/cookies-login-0.txt"), "{calls}");
+    assert!(!calls.contains("youtube.cookies.txt"), "{calls}");
+
+    let output = sandbox
+        .command("rss-feed.json")
+        .args(["logout", "youtube"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(!sandbox.login_file().exists());
+    assert!(!plan(&[PLAYLIST_URL]).contains("--cookies"));
+    let doctor = sandbox
+        .command("rss-feed.json")
+        .arg("doctor")
+        .output()
+        .unwrap();
+    assert!(text(&doctor.stdout).contains("[info]  logins: none"));
+}
+
+#[test]
+fn login_saves_nothing_when_the_window_is_not_logged_in() {
+    let sandbox = Sandbox::new();
+    // Cookies of a visitor, not of a signed-in account; then the terminal closes.
+    let output = sandbox.login(&[(".youtube.com", "VISITOR_INFO1_LIVE", "anonymous")], "\n");
+    assert_exit(&output, 1);
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("not logged in to YouTube yet"), "{stdout}");
+    assert!(
+        text(&output.stderr).contains("nothing was saved"),
+        "{}",
+        text(&output.stderr)
+    );
+    assert!(!sandbox.login_file().exists());
+    assert!(
+        !sandbox.login_profile().exists(),
+        "the temporary profile is deleted"
+    );
+
+    // Cancelling works the same way.
+    let output = sandbox.login(&[(".youtube.com", "SAPISID", "x")], "q\n");
+    assert_exit(&output, 1);
+    assert!(!sandbox.login_file().exists());
+}
+
+/// The Chromium route against a real browser: `cargo test -- --ignored real_chrome`.
+/// A local page plays the site and sets the cookies a login would.
+#[test]
+#[ignore = "needs Google Chrome on this machine"]
+fn login_with_a_real_chrome_reads_the_cookies_over_the_pipe() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 10\r\n\
+                  Set-Cookie: session=FRESH-SESSION; Max-Age=86400; Path=/; HttpOnly\r\n\
+                  Set-Cookie: prefs=dark; Path=/\r\nConnection: close\r\n\r\nlogged in\n",
+            );
+        }
+    });
+
+    let sandbox = Sandbox::new();
+    let mut child = sandbox
+        .command("rss-feed.json")
+        .args(["login", "youtube", "--browser", "chrome"])
+        .env(
+            "FINCAST_LOGIN_TEST_URL",
+            format!("http://127.0.0.1:{port}/login"),
+        )
+        .env("FINCAST_LOGIN_BROWSER_ARGS", "--headless=new --no-sandbox")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Time for the browser to start and load the page before "pressing Enter".
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    child.stdin.take().unwrap().write_all(b"\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_exit(&output, 0);
+    assert!(!text(&output.stdout).contains("FRESH-SESSION"));
+
+    let saved = std::fs::read_to_string(sandbox.login_file()).unwrap();
+    assert!(
+        saved.contains("#HttpOnly_127.0.0.1\tFALSE\t/\tFALSE\t"),
+        "{saved}"
+    );
+    assert!(saved.contains("\tsession\tFRESH-SESSION"), "{saved}");
+    assert!(saved.contains("\tprefs\tdark"), "{saved}");
+    let leftovers: Vec<String> = files_in(&sandbox.dir.path().join("logins"))
+        .into_iter()
+        .filter(|name| name.starts_with("browser-profile-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}

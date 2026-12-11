@@ -6,6 +6,7 @@ use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use fincast_core::{AudioProfile, BackendChoice, Order};
 
 use crate::config::ToolsMode;
+use crate::login::Site;
 
 /// Turn podcasts, YouTube and LinkedIn videos into ordered, tagged MP3
 /// folders for a Shokz OpenSwim Pro.
@@ -47,6 +48,10 @@ pub enum Command {
     Doctor,
     /// Update yt-dlp: its own updater on this computer, or a rebuilt image with `--tools container`.
     UpdateYtdlp,
+    /// Log in to a site in a new, empty browser profile and keep that session's cookies for fincast.
+    Login(LoginArgs),
+    /// Remove a login that `fincast login` saved.
+    Logout(LogoutArgs),
 }
 
 /// `--profile`
@@ -145,6 +150,30 @@ pub struct SelectArgs {
         hide_env_values = true
     )]
     pub cookies: Option<PathBuf>,
+
+    /// Do not use the logins saved by `fincast login` for this run.
+    #[arg(long)]
+    pub no_login: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct LoginArgs {
+    /// The site to log in to.
+    #[arg(value_enum)]
+    pub site: Site,
+
+    /// The browser to open: firefox, chrome, chromium, brave, edge, or the
+    /// path of a browser's program (default: `browser` from the config file,
+    /// else the first of those that is installed).
+    #[arg(long, value_name = "NAME|PATH")]
+    pub browser: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct LogoutArgs {
+    /// The site to forget (default: all of them).
+    #[arg(value_enum)]
+    pub site: Option<Site>,
 }
 
 #[derive(Debug, Args)]
@@ -268,6 +297,14 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["fincast", "plan", "--json", "https://youtu.be/x"]).is_ok());
         assert!(Cli::try_parse_from(["fincast", "doctor"]).is_ok());
+        assert!(Cli::try_parse_from(["fincast", "login", "youtube"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["fincast", "login", "linkedin", "--browser", "firefox"]).is_ok()
+        );
+        assert!(Cli::try_parse_from(["fincast", "login"]).is_err());
+        assert!(Cli::try_parse_from(["fincast", "login", "spotify"]).is_err());
+        assert!(Cli::try_parse_from(["fincast", "logout"]).is_ok());
+        assert!(Cli::try_parse_from(["fincast", "plan", "u", "--no-login"]).is_ok());
         let cli = Cli::try_parse_from(["fincast", "doctor", "--tools", "container"]).unwrap();
         assert_eq!(cli.tools, Some(ToolsMode::Container));
         let cli = Cli::try_parse_from(["fincast", "--tools", "host", "doctor"]).unwrap();

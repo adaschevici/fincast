@@ -1,0 +1,354 @@
+//! `fincast login` and `fincast logout`: a login made only for fincast.
+//!
+//! yt-dlp sometimes needs the cookies of a signed-in account. Instead of
+//! handing it the cookies of the browser you use every day, `fincast login`
+//! opens a browser on a new, empty, temporary profile and lets you log in
+//! there. That creates a separate session. fincast keeps only that session's
+//! cookies for the one site, in a private file, and deletes the profile.
+//!
+//! fincast never reads a profile you use, and never asks yt-dlp to read
+//! cookies from a browser.
+
+#[cfg(unix)]
+mod browser;
+#[cfg(unix)]
+mod chromium;
+#[cfg(unix)]
+mod cookies;
+#[cfg(unix)]
+mod firefox;
+
+use std::path::PathBuf;
+
+use crate::args::{LoginArgs, LogoutArgs};
+use crate::config::{Config, config_path};
+use crate::outcome::Outcome;
+
+/// A site fincast can keep a login for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Site {
+    Youtube,
+    Linkedin,
+}
+
+impl Site {
+    pub const ALL: [Site; 2] = [Site::Youtube, Site::Linkedin];
+
+    /// Name on the command line and in file names.
+    pub fn key(self) -> &'static str {
+        match self {
+            Site::Youtube => "youtube",
+            Site::Linkedin => "linkedin",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Site::Youtube => "YouTube",
+            Site::Linkedin => "LinkedIn",
+        }
+    }
+
+    /// Hosts (and their subdomains) whose links get this login's cookies.
+    pub fn url_hosts(self) -> Vec<String> {
+        let hosts: &[&str] = match self {
+            Site::Youtube => &["youtube.com", "youtu.be", "youtube-nocookie.com"],
+            Site::Linkedin => &["linkedin.com"],
+        };
+        hosts.iter().map(|host| (*host).to_owned()).collect()
+    }
+}
+
+/// The folder with saved logins, next to the config file.
+pub fn logins_dir() -> Option<PathBuf> {
+    config_path()?.parent().map(|dir| dir.join("logins"))
+}
+
+/// Where the login for `site` is kept.
+pub fn file_for(site: Site) -> Option<PathBuf> {
+    logins_dir().map(|dir| dir.join(format!("{}.cookies.txt", site.key())))
+}
+
+/// The logins that exist right now.
+pub fn saved() -> Vec<(Site, PathBuf)> {
+    Site::ALL
+        .into_iter()
+        .filter_map(|site| file_for(site).map(|file| (site, file)))
+        .filter(|(_, file)| file.is_file())
+        .collect()
+}
+
+pub fn logout(args: &LogoutArgs) -> anyhow::Result<Outcome> {
+    let sites: Vec<Site> = match args.site {
+        Some(site) => vec![site],
+        None => Site::ALL.to_vec(),
+    };
+    for site in sites {
+        match file_for(site) {
+            Some(file) if file.is_file() => {
+                std::fs::remove_file(&file)
+                    .map_err(|err| anyhow::anyhow!("could not remove {}: {err}", file.display()))?;
+                println!(
+                    "Removed the {} login from this computer. The session itself still exists on \
+                     {}'s side until it expires; end it in your account's security settings \
+                     (devices / active sessions) if you want it gone now.",
+                    site.label(),
+                    site.label()
+                );
+            }
+            _ => println!("No {} login was saved.", site.label()),
+        }
+    }
+    Ok(Outcome {
+        succeeded: 1,
+        ..Outcome::default()
+    })
+}
+
+#[cfg(not(unix))]
+pub fn run(args: &LoginArgs, config: &Config) -> anyhow::Result<Outcome> {
+    // Nothing to choose here yet; the settings are read on other systems.
+    let _ = (args.site, &args.browser, &config.browser);
+    anyhow::bail!(
+        "`fincast login` is not available on Windows yet. Log in to the site in a private browser \
+         window, export its cookies as cookies.txt, close the window and pass --cookies FILE."
+    )
+}
+
+#[cfg(unix)]
+pub use unix::run;
+
+#[cfg(unix)]
+pub(crate) use unix::{BrowserSession, terminate};
+
+#[cfg(unix)]
+mod unix {
+    use std::io::Write;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use anyhow::{Context, bail};
+
+    use super::browser::{self, Family};
+    use super::cookies::{self, Cookie};
+    use super::{Config, LoginArgs, Outcome, Site, chromium, file_for, firefox};
+
+    /// A browser running on the temporary profile.
+    pub(crate) trait BrowserSession {
+        /// Every cookie the profile holds right now.
+        fn cookies(&mut self) -> anyhow::Result<Vec<Cookie>>;
+        /// Whether new cookies take a few seconds to become readable.
+        fn settles_slowly(&self) -> bool;
+        /// Quits the browser.
+        fn close(self: Box<Self>);
+    }
+
+    /// What logging in to a site involves.
+    struct Spec {
+        login_url: String,
+        /// Only cookies of these domains are kept.
+        cookie_domains: Vec<String>,
+        /// A logged-in session has at least one cookie with one of these names.
+        markers: Vec<String>,
+    }
+
+    fn owned(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    fn spec_for(site: Site) -> Spec {
+        // Test hook: a local page stands in for the site's login.
+        if let Ok(url) = std::env::var("FINCAST_LOGIN_TEST_URL") {
+            return Spec {
+                login_url: url,
+                cookie_domains: owned(&["127.0.0.1", "localhost"]),
+                markers: owned(&["session"]),
+            };
+        }
+        match site {
+            // YouTube's own sign-in link. It ends on robots.txt, a plain text
+            // page: yt-dlp's documentation recommends leaving the session on a
+            // page without scripts, so that YouTube does not replace its cookies.
+            Site::Youtube => Spec {
+                login_url: "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true\
+                            &continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue\
+                            %26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fwww.youtube.com%252Frobots.txt"
+                    .to_owned(),
+                // Not google.com: the saved login cannot reach the rest of the Google account.
+                cookie_domains: owned(&["youtube.com"]),
+                markers: owned(&["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID", "LOGIN_INFO"]),
+            },
+            Site::Linkedin => Spec {
+                login_url: "https://www.linkedin.com/login".to_owned(),
+                cookie_domains: owned(&["linkedin.com"]),
+                markers: owned(&["li_at"]),
+            },
+        }
+    }
+
+    /// Asks the process to quit, and stops it if it does not.
+    pub(crate) fn terminate(child: &mut Child) {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        let _ = Command::new("kill")
+            .arg("-TERM")
+            .arg(child.id().to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    fn settle_seconds() -> u64 {
+        std::env::var("FINCAST_LOGIN_SETTLE_SECS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(12)
+    }
+
+    /// Waits for the user, then takes the site's cookies once they show a login.
+    fn collect(
+        session: &mut dyn BrowserSession,
+        spec: &Spec,
+        site: Site,
+    ) -> anyhow::Result<Vec<Cookie>> {
+        loop {
+            print!("Press Enter when you are logged in (or type q and Enter to cancel): ");
+            std::io::stdout().flush().ok();
+            let mut answer = String::new();
+            let read = std::io::stdin()
+                .read_line(&mut answer)
+                .context("could not read from the terminal")?;
+            if read == 0 {
+                bail!("the login was cancelled (no terminal to confirm on); nothing was saved");
+            }
+            if answer.trim().eq_ignore_ascii_case("q") {
+                bail!("the login was cancelled; nothing was saved");
+            }
+            let tries = if session.settles_slowly() {
+                settle_seconds().max(1)
+            } else {
+                1
+            };
+            for attempt in 0..tries {
+                if attempt > 0 {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                let all = match session.cookies() {
+                    Ok(all) => all,
+                    // The database may be mid-write; the next try reads it again.
+                    Err(error) if session.settles_slowly() => {
+                        tracing::debug!(%error, "cookies not readable yet");
+                        Vec::new()
+                    }
+                    Err(error) => return Err(error),
+                };
+                let kept = cookies::only_domains(all, &spec.cookie_domains);
+                if kept
+                    .iter()
+                    .any(|cookie| spec.markers.contains(&cookie.name))
+                {
+                    return Ok(kept);
+                }
+            }
+            println!(
+                "That window is not logged in to {} yet. Finish logging in there first.",
+                site.label()
+            );
+        }
+    }
+
+    pub fn run(args: &LoginArgs, config: &Config) -> anyhow::Result<Outcome> {
+        let site = args.site;
+        let spec = spec_for(site);
+        let Some(file) = file_for(site) else {
+            bail!("there is no configuration directory on this system to keep the login in");
+        };
+        let Some(dir) = file.parent() else {
+            bail!("{} has no parent directory", file.display());
+        };
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .with_context(|| format!("could not create {}", dir.display()))?;
+
+        let browser = browser::find(args.browser.as_deref().or(config.browser.as_deref()))?;
+        // The profile lives next to the logins (owner-only) and is deleted afterwards.
+        let profile = tempfile::Builder::new()
+            .prefix("browser-profile-")
+            .tempdir_in(dir)
+            .context("could not create a temporary browser profile")?;
+
+        println!(
+            "Opening {} with a new, empty profile. The profile you normally use, and its cookies, \
+             are not touched.",
+            browser.name
+        );
+        println!("1. Log in to {} in the window that opens.", site.label());
+        println!("2. Come back here and press Enter. fincast then closes that window.");
+        if site == Site::Youtube {
+            println!(
+                "   (After logging in, YouTube shows a page of plain text. That is expected.)"
+            );
+        }
+
+        let extra_args: Vec<String> = std::env::var("FINCAST_LOGIN_BROWSER_ARGS")
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let mut session: Box<dyn BrowserSession> = match browser.family {
+            Family::Firefox => Box::new(firefox::start(
+                &browser.program,
+                profile.path(),
+                &spec.login_url,
+                &extra_args,
+            )?),
+            Family::Chromium => Box::new(chromium::start(
+                &browser.program,
+                profile.path(),
+                &spec.login_url,
+                &extra_args,
+            )?),
+        };
+        let collected = collect(session.as_mut(), &spec, site);
+        session.close();
+        let profile_path = profile.path().to_owned();
+        if let Err(error) = profile.close() {
+            eprintln!(
+                "warning: could not delete the temporary profile {} ({error}); delete it yourself",
+                profile_path.display()
+            );
+        }
+        let kept = collected?;
+
+        cookies::write_private(&file, &cookies::to_netscape(&kept))?;
+        println!(
+            "Saved a {} login for fincast: {} cookies in {}",
+            site.label(),
+            kept.len(),
+            file.display()
+        );
+        println!(
+            "fincast uses it for {} links from now on (`--no-login` skips it once, `fincast logout {}` removes it).",
+            site.label(),
+            site.key()
+        );
+        Ok(Outcome {
+            succeeded: 1,
+            ..Outcome::default()
+        })
+    }
+}
