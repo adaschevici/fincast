@@ -195,7 +195,7 @@ The audio and end-to-end tests need `ffmpeg` on PATH and skip without it. To
 exercise the real yt-dlp + ffmpeg pipeline offline:
 
 ```
-scripts/serve-fixture-feed.sh 8765 &
+bash scripts/serve-fixture-feed.sh 8765 &
 cargo run -p fincast-cli -- convert http://127.0.0.1:8765/feed.xml -o /tmp/out
 ```
 

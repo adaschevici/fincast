@@ -1,13 +1,16 @@
 //! End-to-end tests of the `fincast` binary.
 //!
-//! yt-dlp is replaced by `fixtures/bin/fake-yt-dlp` (a shell script, hence
-//! Unix only) so nothing touches the network. Conversion tests need a real
+//! yt-dlp is replaced by `fixtures/bin/fake-yt-dlp.sh` (a shell script, hence
+//! Unix only) so nothing touches the network. Each test copies the script
+//! into its scratch area and marks the copy executable, so the checked-in
+//! file needs no executable bit. Conversion tests need a real
 //! `ffmpeg`; without it they skip, unless `FINCAST_REQUIRE_FFMPEG` is set.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -48,9 +51,16 @@ struct Sandbox {
 
 impl Sandbox {
     fn new() -> Sandbox {
-        Sandbox {
-            dir: tempfile::tempdir().unwrap(),
-        }
+        let dir = tempfile::tempdir().unwrap();
+        let ytdlp = dir.path().join("yt-dlp");
+        std::fs::copy(fixture("bin/fake-yt-dlp.sh"), &ytdlp).unwrap();
+        std::fs::set_permissions(&ytdlp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Sandbox { dir }
+    }
+
+    /// The executable copy of the stand-in yt-dlp.
+    fn ytdlp(&self) -> PathBuf {
+        self.dir.path().join("yt-dlp")
     }
 
     fn out(&self) -> PathBuf {
@@ -77,7 +87,7 @@ impl Sandbox {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.dir.path())
             .env("FINCAST_CONFIG", self.dir.path().join("no-config.toml"))
-            .env("FINCAST_YTDLP", fixture("bin/fake-yt-dlp"))
+            .env("FINCAST_YTDLP", self.ytdlp())
             .env("FAKE_YTDLP_JSON", fixture("ytdlp").join(json_fixture))
             .env("FAKE_YTDLP_MEDIA_DIR", fixture("audio"))
             .env("FAKE_YTDLP_LOG", self.log())

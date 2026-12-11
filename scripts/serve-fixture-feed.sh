@@ -2,7 +2,7 @@
 # Serves fixtures/rss/sample-feed.xml and the fixture audio on localhost, so
 # the real yt-dlp + ffmpeg pipeline can be exercised without the internet.
 #
-#   scripts/serve-fixture-feed.sh [PORT]      # serves until interrupted
+#   bash scripts/serve-fixture-feed.sh [PORT]      # serves until interrupted
 #   fincast convert http://127.0.0.1:PORT/feed.xml -o out
 set -euo pipefail
 

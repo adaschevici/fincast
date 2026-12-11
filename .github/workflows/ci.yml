@@ -81,7 +81,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Serve the fixture podcast feed locally
-        run: scripts/serve-fixture-feed.sh 8765 &
+        run: bash scripts/serve-fixture-feed.sh 8765 &
       - uses: ./
         id: fincast
         with:
