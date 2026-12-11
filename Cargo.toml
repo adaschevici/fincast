@@ -8,9 +8,6 @@ edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 authors = ["The fincast contributors"]
-description = "Turn podcasts, YouTube and LinkedIn videos into ordered, tagged MP3 folders for a Shokz OpenSwim Pro"
-keywords = ["podcast", "mp3", "yt-dlp", "shokz", "audio"]
-categories = ["command-line-utilities", "multimedia::audio"]
 
 [workspace.dependencies]
 fincast-core = { path = "crates/fincast-core", version = "0.1.0" }
