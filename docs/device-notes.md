@@ -28,6 +28,11 @@ items off (and correct them) as you verify.
       parentheses are accepted.
 - [ ] **Resume** within a long file after power-off: if it does not resume,
       `--split 15` is the workaround.
+- [ ] **Sync from the container.** `bash scripts/fincast-docker.sh sync` writes
+      to the device through Docker's file sharing instead of directly. Files
+      are still created one at a time in order, but check that the play order
+      is the same as with a direct `fincast sync`, and that Docker Desktop is
+      allowed to share `/Volumes`.
 - [ ] **macOS droppings.** Finder creates `._*` and `.DS_Store` files on FAT
       drives. fincast never copies hidden files, but check whether the device
       tries to play Finder's (`dot_clean` removes them).

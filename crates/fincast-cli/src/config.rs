@@ -14,7 +14,8 @@ use serde::Deserialize;
 pub struct Config {
     /// Default `--profile`: `speech`, `music` or `source`.
     pub profile: Option<String>,
-    /// Default output directory for `convert` and source for `sync`.
+    /// Default output directory for `convert` and source for `sync`
+    /// (the `FINCAST_OUTPUT` environment variable wins over it).
     pub output: Option<PathBuf>,
     /// Path to yt-dlp.
     pub yt_dlp: Option<PathBuf>,
@@ -76,10 +77,16 @@ impl Config {
         Ok(config)
     }
 
-    /// The default output directory.
+    /// The default output directory: `FINCAST_OUTPUT`, then `output` from the
+    /// config file, then `./fincast-out`.
     pub fn output_dir(&self) -> PathBuf {
-        self.output
-            .clone()
+        self.output_dir_with(std::env::var_os("FINCAST_OUTPUT").map(PathBuf::from))
+    }
+
+    fn output_dir_with(&self, from_env: Option<PathBuf>) -> PathBuf {
+        from_env
+            .filter(|path| !path.as_os_str().is_empty())
+            .or_else(|| self.output.clone())
             .unwrap_or_else(|| PathBuf::from("fincast-out"))
     }
 }
@@ -95,7 +102,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.profile.as_deref(), Some("music"));
-        assert_eq!(config.output_dir(), PathBuf::from("/data/swim"));
+        assert_eq!(config.output_dir_with(None), PathBuf::from("/data/swim"));
+        assert_eq!(
+            config.output_dir_with(Some(PathBuf::from("/out"))),
+            PathBuf::from("/out")
+        );
+        assert_eq!(
+            config.output_dir_with(Some(PathBuf::new())),
+            PathBuf::from("/data/swim")
+        );
         assert_eq!(config.yt_dlp, Some(PathBuf::from("/opt/yt-dlp")));
     }
 
@@ -103,7 +118,7 @@ mod tests {
     fn empty_config_uses_defaults() {
         let config = Config::parse("").unwrap();
         assert_eq!(config, Config::default());
-        assert_eq!(config.output_dir(), PathBuf::from("fincast-out"));
+        assert_eq!(config.output_dir_with(None), PathBuf::from("fincast-out"));
     }
 
     #[test]

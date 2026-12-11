@@ -67,8 +67,11 @@ later runs reuse the built program.
 | LinkedIn | Public posts usually do. |
 | YouTube | Often **no**: YouTube answers GitHub's servers with "Sign in to confirm you're not a bot". fincast reports this and does not try to get around it. |
 
-For YouTube you can either run fincast on your own computer, or opt in to your
-own cookies:
+The action installs Deno, the JavaScript runtime yt-dlp needs for YouTube, so
+what stops YouTube here is the sign-in check and not a missing tool.
+
+For YouTube you can either run fincast on your own computer (the
+[container](container.md) is the quickest way), or opt in to your own cookies:
 
 1. Export your YouTube cookies as a `cookies.txt` file (Netscape format) from
    your browser.

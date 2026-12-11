@@ -15,17 +15,32 @@ shipped with them.
 ## External programs (not part of fincast)
 
 fincast starts these as separate processes. They are installed by the user (or
-by the GitHub Action onto the runner) and are **not** distributed with fincast:
+by the GitHub Action onto the runner, or by the container build onto the
+user's own machine) and are **not** distributed with fincast:
 
 | Program | License | Note |
 |---|---|---|
 | yt-dlp | Unlicense (some bundled builds include GPL components) | Used for resolving and downloading. |
 | ffmpeg / ffprobe | LGPL-2.1+ or GPL, depending on the build | Used for decoding and MP3 encoding. MP3 encoding uses the build's `libmp3lame` (LAME, LGPL). |
+| Deno | MIT | JavaScript runtime yt-dlp uses for YouTube. fincast never calls it itself. |
 
 Running a separate program does not make fincast a derived work of it, so
-these do not affect fincast's license. **If fincast ever ships installers or
-containers that include ffmpeg or yt-dlp, their licenses apply to that bundle**
-and this document must be revisited first.
+these do not affect fincast's license.
+
+### The container image
+
+The repository contains a `Dockerfile`, which is a recipe: building it
+downloads Ubuntu's ffmpeg packages (a **GPL** build), yt-dlp and its Python
+dependencies from PyPI, and Deno from its GitHub releases, onto the machine
+that runs the build. The fincast project **does not publish the resulting
+image**, so it distributes none of these.
+
+**Flag:** an image built from this Dockerfile is a bundle that contains GPL
+software. Whoever pushes such an image to a registry redistributes that
+software and takes on its licences' obligations (for the GPL parts: offering
+the corresponding source, keeping the licence texts). Decide this explicitly
+and revisit this document before fincast ever publishes an image or an
+installer that includes ffmpeg or yt-dlp.
 
 ## Flagged for later phases
 

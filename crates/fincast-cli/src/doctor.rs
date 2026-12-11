@@ -25,6 +25,30 @@ fn age_in_days(release: Date, today: Date) -> i64 {
     (today.to_unix() - release.to_unix()) / 86_400
 }
 
+/// The Deno on PATH, which is where yt-dlp looks for its JavaScript runtime.
+///
+/// YouTube needs one since late 2025; nothing else fincast supports does, so a
+/// missing runtime is a warning and not a problem.
+fn js_runtime_version() -> Option<String> {
+    let output = std::process::Command::new("deno")
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    deno_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// `deno 2.9.9` out of `deno 2.9.9 (stable, release, aarch64-apple-darwin)`.
+fn deno_version(output: &str) -> Option<String> {
+    let mut words = output.lines().next()?.split_whitespace();
+    match (words.next()?, words.next()?) {
+        ("deno", version) => Some(format!("deno {version}")),
+        _ => None,
+    }
+}
+
 pub async fn run(config: &Config) -> anyhow::Result<Outcome> {
     let tools = Tools::locate(config);
     let scratch = std::env::temp_dir();
@@ -79,6 +103,15 @@ pub async fn run(config: &Config) -> anyhow::Result<Outcome> {
         }
     }
 
+    match js_runtime_version() {
+        Some(version) => println!("[ok]    JavaScript runtime for YouTube: {version}"),
+        None => println!(
+            "[warn]  no JavaScript runtime: yt-dlp needs Deno for YouTube (podcasts and LinkedIn \
+             work without it); install Deno from https://deno.com or run fincast in its container \
+             (docs/container.md)"
+        ),
+    }
+
     match device::find_mounted().as_slice() {
         [] => println!(
             "[info]  device: no \"{}\" volume mounted (connect it in MP3 mode, or pass --to to `fincast sync`)",
@@ -116,6 +149,10 @@ pub async fn run(config: &Config) -> anyhow::Result<Outcome> {
 
     if problems > 0 {
         println!("{problems} problem(s) found.");
+        println!(
+            "Tip: `bash scripts/fincast-docker.sh doctor` runs fincast in a container that already \
+             has yt-dlp, ffmpeg and Deno (docs/container.md)."
+        );
     } else {
         println!("Everything fincast needs is in place.");
     }
@@ -164,6 +201,16 @@ mod tests {
         );
         assert_eq!(ytdlp_release_date("nightly"), None);
         assert_eq!(ytdlp_release_date("2026.13.01"), None);
+    }
+
+    #[test]
+    fn reads_the_deno_version() {
+        assert_eq!(
+            deno_version("deno 2.9.9 (stable, release, aarch64-apple-darwin)\nv8 14.0\n"),
+            Some("deno 2.9.9".to_owned())
+        );
+        assert_eq!(deno_version("node v24.1.0\n"), None);
+        assert_eq!(deno_version(""), None);
     }
 
     #[test]

@@ -926,6 +926,36 @@ fn doctor_reports_tools() {
         assert!(stdout.contains("ffmpeg can encode MP3"), "{stdout}");
     }
 
+    // A Deno on PATH is reported; FINCAST_OUTPUT sets the default output directory.
+    let bin = sandbox.dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let deno = bin.join("deno");
+    std::fs::write(
+        &deno,
+        "#!/bin/sh\necho 'deno 9.8.7 (stable, release, test)'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&deno, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut path = bin.into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let output = sandbox
+        .command("rss-feed.json")
+        .env("PATH", path)
+        .env("FINCAST_OUTPUT", "/somewhere/else")
+        .arg("doctor")
+        .output()
+        .unwrap();
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("[ok]    JavaScript runtime for YouTube: deno 9.8.7"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("output directory: /somewhere/else"),
+        "{stdout}"
+    );
+
     let output = sandbox
         .command("rss-feed.json")
         .env("FINCAST_YTDLP", "fincast-no-such-yt-dlp")

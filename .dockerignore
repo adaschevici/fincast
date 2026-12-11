@@ -1,0 +1,11 @@
+# Keep the build context small and keep secrets and outputs out of the image.
+.git
+target
+out
+fincast-out
+*.mp3
+*.mp3.part
+.DS_Store
+cookies*.txt
+*.cookies
+.env

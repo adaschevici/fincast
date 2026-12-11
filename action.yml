@@ -90,6 +90,12 @@ runs:
           exit 1
         fi
 
+    # yt-dlp runs YouTube's player code in a JavaScript runtime; it looks for Deno on PATH.
+    - name: Install Deno
+      uses: denoland/setup-deno@v2
+      with:
+        deno-version: v2.x
+
     - name: Install ffmpeg and yt-dlp
       shell: bash
       run: |
@@ -98,10 +104,11 @@ runs:
           sudo apt-get install -y -qq ffmpeg
         fi
         # Always take the newest yt-dlp: sites change faster than releases of this action.
+        # The "default" extras include the scripts yt-dlp needs for the JavaScript runtime.
         if command -v pipx >/dev/null; then
-          pipx install --force yt-dlp
+          pipx install --force "yt-dlp[default]"
         else
-          python3 -m pip install --user --upgrade yt-dlp
+          python3 -m pip install --user --upgrade "yt-dlp[default]"
         fi
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 

@@ -99,3 +99,27 @@ jobs:
           test -f "out/01 Fincast Fixture Show/001 - Episode 1 Hello World.mp3"
           test -f "out/01 Fincast Fixture Show/002 - Episode 2 Already small.mp3"
           test -f "out/01 Fincast Fixture Show/003 - Episode 3 Uber Wasser - Finale.mp3"
+
+  container:
+    name: Container image (build, doctor, local feed)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the image
+        run: bash scripts/fincast-docker.sh build
+      - name: Check the tools inside it
+        run: |
+          bash scripts/fincast-docker.sh doctor | tee doctor.txt
+          grep -F "[ok]    JavaScript runtime for YouTube" doctor.txt
+          grep -F "Everything fincast needs is in place." doctor.txt
+      - name: Serve the fixture podcast feed locally
+        run: bash scripts/serve-fixture-feed.sh 8765 &
+      - name: Convert in the container, files land on the runner
+        env:
+          # The feed is served on the runner's localhost.
+          FINCAST_DOCKER_ARGS: --network host
+        run: |
+          bash scripts/fincast-docker.sh convert http://127.0.0.1:8765/feed.xml -o out
+          test -f "out/01 Fincast Fixture Show/001 - Episode 1 Hello World.mp3"
+          test -f "out/01 Fincast Fixture Show/003 - Episode 3 Uber Wasser - Finale.mp3"
+          test "$(stat -c %u "out/01 Fincast Fixture Show")" = "$(id -u)"
