@@ -8,6 +8,17 @@ use std::path::PathBuf;
 use anyhow::Context;
 use serde::Deserialize;
 
+/// Where the third-party tools run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolsMode {
+    /// yt-dlp, ffmpeg and Deno installed on this computer.
+    #[default]
+    Host,
+    /// The same tools inside a container image that fincast builds itself.
+    Container,
+}
+
 /// Settings read from `config.toml`. Every key is optional.
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +28,8 @@ pub struct Config {
     /// Default output directory for `convert` and source for `sync`
     /// (the `FINCAST_OUTPUT` environment variable wins over it).
     pub output: Option<PathBuf>,
+    /// Where the tools run: `host` (default) or `container`.
+    pub tools: Option<ToolsMode>,
     /// Path to yt-dlp.
     pub yt_dlp: Option<PathBuf>,
     /// Path to ffmpeg.
@@ -112,6 +125,10 @@ mod tests {
             PathBuf::from("/data/swim")
         );
         assert_eq!(config.yt_dlp, Some(PathBuf::from("/opt/yt-dlp")));
+        assert_eq!(config.tools, None);
+        let config = Config::parse("tools = \"container\"\n").unwrap();
+        assert_eq!(config.tools, Some(ToolsMode::Container));
+        assert!(Config::parse("tools = \"cloud\"\n").is_err());
     }
 
     #[test]

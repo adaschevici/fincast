@@ -1,8 +1,11 @@
 //! `fincast doctor` and `fincast update-ytdlp`.
 
-use fincast_audio::{FFMPEG_INSTALL_HINT, Ffmpeg, MP3_ENCODER};
+use std::path::Path;
+
+use anyhow::Context;
+use fincast_audio::{FFMPEG_INSTALL_HINT, MP3_ENCODER};
 use fincast_core::Date;
-use fincast_ytdlp::YtDlp;
+use tempfile::TempDir;
 
 use crate::config::{Config, config_path};
 use crate::context::{Tools, today};
@@ -25,12 +28,22 @@ fn age_in_days(release: Date, today: Date) -> i64 {
     (today.to_unix() - release.to_unix()) / 86_400
 }
 
-/// The Deno on PATH, which is where yt-dlp looks for its JavaScript runtime.
+/// The Deno on PATH (of this computer or of the container image), which is
+/// where yt-dlp looks for its JavaScript runtime.
 ///
 /// YouTube needs one since late 2025; nothing else fincast supports does, so a
 /// missing runtime is a warning and not a problem.
-fn js_runtime_version() -> Option<String> {
-    let output = std::process::Command::new("deno")
+fn js_runtime_version(tools: &Tools, work: &Path) -> Option<String> {
+    let mut command = match &tools.container {
+        Some(engine) => {
+            let (program, args) = engine.launcher(work, false);
+            let mut command = std::process::Command::new(program);
+            command.args(args).arg("deno");
+            command
+        }
+        None => std::process::Command::new("deno"),
+    };
+    let output = command
         .arg("--version")
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -51,14 +64,35 @@ fn deno_version(output: &str) -> Option<String> {
 
 pub async fn run(config: &Config) -> anyhow::Result<Outcome> {
     let tools = Tools::locate(config);
-    let scratch = std::env::temp_dir();
+    let scratch =
+        TempDir::with_prefix("fincast-doctor-").context("could not create a scratch directory")?;
+    let scratch = scratch.path();
     let mut problems = 0u32;
     println!("fincast {}", env!("CARGO_PKG_VERSION"));
 
-    let ytdlp = YtDlp::new(&tools.ytdlp, &scratch);
+    if let Some(engine) = &tools.container {
+        match engine.ensure_ready() {
+            Ok(()) => println!(
+                "[ok]    yt-dlp, ffmpeg and Deno run in the container image {} ({})",
+                engine.image(),
+                engine.program().display()
+            ),
+            Err(error) => {
+                println!("[error] {error}");
+                println!("1 problem(s) found.");
+                return Ok(Outcome {
+                    succeeded: 0,
+                    failures: Vec::new(),
+                    other_failures: 1,
+                });
+            }
+        }
+    }
+
+    let ytdlp = tools.ytdlp_in(scratch);
     match ytdlp.version().await {
         Ok(version) => {
-            println!("[ok]    yt-dlp {version} ({})", tools.ytdlp.display());
+            println!("[ok]    yt-dlp {version} ({})", tools.origin(&tools.ytdlp));
             match ytdlp_release_date(&version).map(|release| age_in_days(release, today())) {
                 Some(age) if age > YTDLP_MAX_AGE_DAYS => println!(
                     "[warn]  yt-dlp is {age} days old. Sites change often; update it with `fincast update-ytdlp`"
@@ -72,10 +106,10 @@ pub async fn run(config: &Config) -> anyhow::Result<Outcome> {
         }
     }
 
-    let ffmpeg = Ffmpeg::new(&tools.ffmpeg, &tools.ffprobe, &scratch);
+    let ffmpeg = tools.ffmpeg_in(scratch);
     match ffmpeg.version().await {
         Ok(version) => {
-            println!("[ok]    {version} ({})", tools.ffmpeg.display());
+            println!("[ok]    {version} ({})", tools.origin(&tools.ffmpeg));
             match ffmpeg.has_mp3_encoder().await {
                 Ok(true) => println!("[ok]    ffmpeg can encode MP3 ({MP3_ENCODER})"),
                 Ok(false) => {
@@ -96,19 +130,19 @@ pub async fn run(config: &Config) -> anyhow::Result<Outcome> {
         }
     }
     match ffmpeg.ffprobe_version().await {
-        Ok(version) => println!("[ok]    {version} ({})", tools.ffprobe.display()),
+        Ok(version) => println!("[ok]    {version} ({})", tools.origin(&tools.ffprobe)),
         Err(error) => {
             problems += 1;
             println!("[error] {error}");
         }
     }
 
-    match js_runtime_version() {
+    match js_runtime_version(&tools, scratch) {
         Some(version) => println!("[ok]    JavaScript runtime for YouTube: {version}"),
         None => println!(
             "[warn]  no JavaScript runtime: yt-dlp needs Deno for YouTube (podcasts and LinkedIn \
-             work without it); install Deno from https://deno.com or run fincast in its container \
-             (docs/container.md)"
+             work without it); install Deno from https://deno.com, or let the tools run in a \
+             container with --tools container (docs/container.md)"
         ),
     }
 
@@ -149,10 +183,12 @@ pub async fn run(config: &Config) -> anyhow::Result<Outcome> {
 
     if problems > 0 {
         println!("{problems} problem(s) found.");
-        println!(
-            "Tip: `bash scripts/fincast-docker.sh doctor` runs fincast in a container that already \
-             has yt-dlp, ffmpeg and Deno (docs/container.md)."
-        );
+        if tools.container.is_none() {
+            println!(
+                "Tip: `fincast --tools container doctor` runs yt-dlp, ffmpeg and Deno in a container \
+                 instead, so only Docker has to be installed (docs/container.md)."
+            );
+        }
     } else {
         println!("Everything fincast needs is in place.");
     }
@@ -165,7 +201,19 @@ pub async fn run(config: &Config) -> anyhow::Result<Outcome> {
 
 pub async fn update_ytdlp(config: &Config) -> anyhow::Result<Outcome> {
     let tools = Tools::locate(config);
-    let ytdlp = YtDlp::new(&tools.ytdlp, std::env::temp_dir());
+    let scratch =
+        TempDir::with_prefix("fincast-update-").context("could not create a scratch directory")?;
+    let ytdlp = tools.ytdlp_in(scratch.path());
+    if let Some(engine) = &tools.container {
+        // Inside the image yt-dlp cannot update itself; rebuild its layer instead.
+        engine.build(true)?;
+        let version = ytdlp.version().await?;
+        println!("yt-dlp in the {} image is now {version}", engine.image());
+        return Ok(Outcome {
+            succeeded: 1,
+            ..Outcome::default()
+        });
+    }
     match ytdlp.self_update().await {
         Ok(text) => {
             println!("{text}");

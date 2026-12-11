@@ -22,8 +22,8 @@ access. It **never circumvents DRM** and never works around sign-in walls or
 bot checks. See [What it will not do](#what-it-will-not-do).
 
 > **Status: first version (0.1).** The command line tool and the GitHub Action
-> work by driving `yt-dlp` and `ffmpeg`, either your own or the ones in
-> fincast's container. Native Rust backends and the
+> work by driving `yt-dlp` and `ffmpeg`, either installed on your computer or
+> kept in a container. Native Rust backends and the
 > browser extension come next; see the roadmap in [CLAUDE.md](CLAUDE.md).
 
 ## What you get
@@ -43,46 +43,48 @@ bot checks. See [What it will not do](#what-it-will-not-do).
 
 ## Install
 
-### The easy way: in a container
-
-Install [Docker Desktop](https://docs.docker.com/get-started/get-docker/),
-start it, and from this folder run:
-
-```
-bash scripts/fincast-docker.sh doctor
-bash scripts/fincast-docker.sh convert <URL>      # MP3s land in ./fincast-out
-```
-
-The first run builds an image that holds fincast, yt-dlp, ffmpeg and Deno, so
-nothing else has to be installed on your computer. The MP3s are written to a
-folder on your computer, not kept in the container. Everything under [Use](#use)
-works the same; write `bash scripts/fincast-docker.sh` where it says `fincast`.
-Details: [docs/container.md](docs/container.md).
-
-### Directly on your computer
-
-You need these on your computer:
-
-1. **Rust** (to build fincast): <https://rustup.rs>
-2. **yt-dlp**: `pipx install "yt-dlp[default]"`, `brew install yt-dlp`, or see
-   its [installation guide](https://github.com/yt-dlp/yt-dlp#installation)
-3. **ffmpeg** (with ffprobe): `brew install ffmpeg`, `sudo apt install ffmpeg`,
-   or `winget install ffmpeg`
-4. **Deno**, only for YouTube (yt-dlp runs YouTube's player code in it):
-   `brew install deno` or <https://deno.com>
-
-Then, from a checkout of this repository:
+You need **Rust** to build fincast (<https://rustup.rs>). From a checkout of
+this repository:
 
 ```
 cargo install --path crates/fincast-cli
-fincast doctor
 ```
 
-`fincast doctor` checks that yt-dlp, ffmpeg and the JavaScript runtime are
-found and looks for the device.
+fincast drives three programs it did not write: yt-dlp, ffmpeg and Deno. Pick
+where they live.
 
-No computer set up for this? Use the [GitHub Action](#github-action) instead:
-it runs in the cloud and hands you a zip of MP3 folders.
+### In a container (nothing else to install)
+
+Install [Docker Desktop](https://docs.docker.com/get-started/get-docker/),
+start it, and run:
+
+```
+fincast --tools container doctor
+```
+
+The first run builds an image that holds yt-dlp, ffmpeg and Deno. From then on
+fincast starts each of them inside that image; they see one scratch folder and
+nothing else of your computer, and fincast itself writes the MP3s and copies
+them to the headphones. Put `tools = "container"` in the
+[config file](#configuration) and you can leave the flag out. Details:
+[docs/container.md](docs/container.md).
+
+### On your computer
+
+1. **yt-dlp**: `pipx install "yt-dlp[default]"`, `brew install yt-dlp`, or see
+   its [installation guide](https://github.com/yt-dlp/yt-dlp#installation)
+2. **ffmpeg** (with ffprobe): `brew install ffmpeg`, `sudo apt install ffmpeg`,
+   or `winget install ffmpeg`
+3. **Deno**, only for YouTube (yt-dlp runs YouTube's player code in it):
+   `brew install deno` or <https://deno.com>
+
+Then `fincast doctor` checks that yt-dlp, ffmpeg and the JavaScript runtime
+are found and looks for the device.
+
+No Rust either? `bash scripts/fincast-docker.sh` runs fincast itself in a
+container ([docs/container.md](docs/container.md#alternative-fincast-inside-the-container-too)),
+and the [GitHub Action](#github-action) runs in the cloud and hands you a zip
+of MP3 folders.
 
 ## Use
 
@@ -91,11 +93,8 @@ fincast plan <URL>...        # dry run: show what would be converted, in play or
 fincast convert <URL>...     # download, convert, tag and name
 fincast sync                 # copy the output onto the device in play order
 fincast doctor               # check tools, device and configuration
-fincast update-ytdlp         # update yt-dlp with its own updater
+fincast update-ytdlp         # update yt-dlp (with --tools container: rebuild the image)
 ```
-
-With the container, the same commands are `bash scripts/fincast-docker.sh plan ...`
-and so on, and `bash scripts/fincast-docker.sh update` refreshes yt-dlp.
 
 ### Supported links
 
@@ -196,14 +195,15 @@ Optional `config.toml` (its location is shown by `fincast doctor`):
 
 ```toml
 profile = "speech"          # default --profile
+tools = "container"         # run yt-dlp, ffmpeg and Deno in a container (default "host")
 output = "/Users/me/Swim"   # default output directory
-yt_dlp = "/opt/bin/yt-dlp"  # tool paths, if not on PATH
+yt_dlp = "/opt/bin/yt-dlp"  # tool paths for "host", if not on PATH
 ffmpeg = "/opt/bin/ffmpeg"
 ffprobe = "/opt/bin/ffprobe"
 ```
 
-Environment variables: `FINCAST_YTDLP`, `FINCAST_FFMPEG`, `FINCAST_FFPROBE`
-(tool paths), `FINCAST_COOKIES_FILE` (same as `--cookies`), `FINCAST_COOKIES`
+Environment variables: `FINCAST_TOOLS` (`host` or `container`),
+`FINCAST_YTDLP`, `FINCAST_FFMPEG`, `FINCAST_FFPROBE` (tool paths), `FINCAST_COOKIES_FILE` (same as `--cookies`), `FINCAST_COOKIES`
 (the cookies.txt content itself, for CI secrets), `FINCAST_OUTPUT` (default
 output directory, wins over the config file), `FINCAST_CONFIG`.
 
@@ -225,9 +225,9 @@ bash scripts/serve-fixture-feed.sh 8765 &
 cargo run -p fincast-cli -- convert http://127.0.0.1:8765/feed.xml -o /tmp/out
 ```
 
-The container image is built and tried with `bash scripts/fincast-docker.sh build`
-and `doctor`; the script itself is tested against a stand-in engine in
-`crates/fincast-cli/tests/container_script.rs`.
+Container mode is tested offline against a stand-in engine (`tests/cli.rs`,
+`tests/container_script.rs`); CI also builds the real image and converts the
+fixture feed through it.
 
 Layout: `crates/fincast-core` (pure, builds for WebAssembly: models, pipeline
 traits, naming, tagging, manifest), `fincast-sources` (native resolvers; today

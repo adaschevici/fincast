@@ -30,6 +30,7 @@ const LOUDNORM_FILTER: &str = "loudnorm=I=-16:TP=-1.5:LRA=11";
 pub struct Ffmpeg {
     ffmpeg: PathBuf,
     ffprobe: PathBuf,
+    launcher: Option<(PathBuf, Vec<OsString>)>,
     work_dir: PathBuf,
     jobs: Cell<u32>,
 }
@@ -101,9 +102,19 @@ impl Ffmpeg {
         Ffmpeg {
             ffmpeg: ffmpeg.into(),
             ffprobe: ffprobe.into(),
+            launcher: None,
             work_dir: work_dir.into(),
             jobs: Cell::new(0),
         }
+    }
+
+    /// Starts ffmpeg and ffprobe through another program instead of directly:
+    /// the command becomes `launcher args... ffmpeg ...`. This is how they run
+    /// inside a container; every file they touch is under the work directory,
+    /// which has to be visible to the launched program under the same path.
+    pub fn with_launcher(mut self, launcher: impl Into<PathBuf>, args: Vec<OsString>) -> Ffmpeg {
+        self.launcher = Some((launcher.into(), args));
+        self
     }
 
     /// The ffmpeg program this handle runs.
@@ -113,14 +124,28 @@ impl Ffmpeg {
 
     async fn run(&self, program: &Path, args: Vec<OsString>) -> Result<std::process::Output> {
         tracing::debug!(program = %program.display(), ?args, "running");
-        Command::new(program)
+        let mut command = match &self.launcher {
+            Some((launcher, launcher_args)) => {
+                let mut command = Command::new(launcher);
+                command.args(launcher_args).arg(program);
+                command
+            }
+            None => Command::new(program),
+        };
+        command
             .args(&args)
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .output()
             .await
             .map_err(|err| {
-                if err.kind() == std::io::ErrorKind::NotFound {
+                if let Some((launcher, _)) = &self.launcher {
+                    Error::Tool(format!(
+                        "could not start '{}' through '{}': {err}",
+                        program.display(),
+                        launcher.display()
+                    ))
+                } else if err.kind() == std::io::ErrorKind::NotFound {
                     Error::Tool(format!(
                         "'{}' was not found; {FFMPEG_INSTALL_HINT}",
                         program.display()

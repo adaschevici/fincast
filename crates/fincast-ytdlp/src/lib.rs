@@ -34,6 +34,7 @@ pub const INSTALL_HINT: &str = "install it from https://github.com/yt-dlp/yt-dlp
 #[derive(Debug)]
 pub struct YtDlp {
     program: PathBuf,
+    launcher: Option<(PathBuf, Vec<OsString>)>,
     cookies: Option<PathBuf>,
     work_dir: PathBuf,
     downloads: Cell<u32>,
@@ -51,6 +52,7 @@ impl YtDlp {
     pub fn new(program: impl Into<PathBuf>, work_dir: impl Into<PathBuf>) -> YtDlp {
         YtDlp {
             program: program.into(),
+            launcher: None,
             cookies: None,
             work_dir: work_dir.into(),
             downloads: Cell::new(0),
@@ -60,6 +62,15 @@ impl YtDlp {
     /// Opts in to the user's own cookies file (Netscape format).
     pub fn with_cookies(mut self, cookies: Option<PathBuf>) -> YtDlp {
         self.cookies = cookies;
+        self
+    }
+
+    /// Starts yt-dlp through another program instead of directly: the command
+    /// becomes `launcher args... yt-dlp ...`. This is how yt-dlp runs inside a
+    /// container (`docker run ... IMAGE yt-dlp ...`); the work directory has to
+    /// be visible to the launched program under the same path.
+    pub fn with_launcher(mut self, launcher: impl Into<PathBuf>, args: Vec<OsString>) -> YtDlp {
+        self.launcher = Some((launcher.into(), args));
         self
     }
 
@@ -109,7 +120,14 @@ impl YtDlp {
     }
 
     async fn run(&self, args: Vec<OsString>, with_base: bool) -> Result<RunOutput> {
-        let mut command = Command::new(&self.program);
+        let mut command = match &self.launcher {
+            Some((launcher, launcher_args)) => {
+                let mut command = Command::new(launcher);
+                command.args(launcher_args).arg(&self.program);
+                command
+            }
+            None => Command::new(&self.program),
+        };
         if with_base {
             command.args(self.base_args());
         }
@@ -117,7 +135,12 @@ impl YtDlp {
         // The cookies path is not secret but there is no reason to log it.
         tracing::debug!(program = %self.program.display(), args = ?args, "running yt-dlp");
         let output = command.output().await.map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
+            if let Some((launcher, _)) = &self.launcher {
+                Error::Tool(format!(
+                    "could not start yt-dlp through '{}': {err}",
+                    launcher.display()
+                ))
+            } else if err.kind() == std::io::ErrorKind::NotFound {
                 Error::Tool(format!(
                     "yt-dlp was not found (looked for '{}'); {INSTALL_HINT}",
                     self.program.display()

@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use fincast_core::{AudioProfile, BackendChoice, Order};
 
+use crate::config::ToolsMode;
+
 /// Turn podcasts, YouTube and LinkedIn videos into ordered, tagged MP3
 /// folders for a Shokz OpenSwim Pro.
 ///
@@ -16,6 +18,18 @@ pub struct Cli {
     /// More logging on stderr (-v: info, -vv: debug).
     #[arg(short, long, action = ArgAction::Count, global = true)]
     pub verbose: u8,
+
+    /// Where yt-dlp, ffmpeg and Deno run: installed on this computer (`host`,
+    /// the default), or inside a container image that fincast builds itself
+    /// (`container`; needs Docker or Podman, nothing else).
+    #[arg(
+        long,
+        value_enum,
+        global = true,
+        env = "FINCAST_TOOLS",
+        value_name = "WHERE"
+    )]
+    pub tools: Option<ToolsMode>,
 
     #[command(subcommand)]
     pub command: Command,
@@ -31,7 +45,7 @@ pub enum Command {
     Sync(SyncArgs),
     /// Check yt-dlp, ffmpeg, the device and the configuration.
     Doctor,
-    /// Update yt-dlp with its own updater (`yt-dlp -U`).
+    /// Update yt-dlp: its own updater on this computer, or a rebuilt image with `--tools container`.
     UpdateYtdlp,
 }
 
@@ -254,6 +268,10 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["fincast", "plan", "--json", "https://youtu.be/x"]).is_ok());
         assert!(Cli::try_parse_from(["fincast", "doctor"]).is_ok());
+        let cli = Cli::try_parse_from(["fincast", "doctor", "--tools", "container"]).unwrap();
+        assert_eq!(cli.tools, Some(ToolsMode::Container));
+        let cli = Cli::try_parse_from(["fincast", "--tools", "host", "doctor"]).unwrap();
+        assert_eq!(cli.tools, Some(ToolsMode::Host));
         assert!(Cli::try_parse_from(["fincast", "convert", "u", "--split", "0"]).is_err());
         assert!(Cli::try_parse_from(["fincast", "convert", "u", "--profile", "flac"]).is_err());
     }

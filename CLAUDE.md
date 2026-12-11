@@ -62,7 +62,8 @@ fincast/
 │   ├── src/
 │   └── native-host/              # native messaging host manifests (Chrome, Firefox) + install script
 ├── action.yml                    # composite GitHub Action wrapping the CLI
-├── Dockerfile                    # image with fincast + yt-dlp + ffmpeg + Deno, built locally by the user
+├── crates/fincast-cli/tools.Dockerfile  # image with yt-dlp + ffmpeg + Deno only; embedded in the binary for --tools container
+├── Dockerfile                    # tools image + fincast, for scripts/fincast-docker.sh (everything in a container)
 ├── scripts/fincast-docker.sh     # runs the CLI in that image, binds the host output folder to /out
 ├── .github/workflows/
 │   ├── ci.yml                    # fmt, clippy, tests, wasm check, cargo-deny, action and container end to end
@@ -225,9 +226,10 @@ Also: `fincast update-ytdlp`, `convert --from-file FILE`, `--collection NAME`, `
 `sync --dry-run` / `--rebuild`. `--cover`, `install-native-host` and `--native-messaging` are not
 implemented yet (the tagger supports covers; the other two arrive with the extension in phase 3).
 
-`fincast doctor` also reports the JavaScript runtime (Deno on PATH) that yt-dlp needs for YouTube;
-a missing one is a warning. `FINCAST_OUTPUT` sets the default output directory (the container
-image sets it to `/out`).
+Global `--tools host|container` (also `FINCAST_TOOLS`, config key `tools`) chooses where yt-dlp,
+ffmpeg and Deno run; see section 12. `fincast doctor` also reports the JavaScript runtime (Deno)
+that yt-dlp needs for YouTube; a missing one is a warning. `FINCAST_OUTPUT` sets the default
+output directory.
 
 Config file `config.toml` at the platform config dir (resolved by hand; the `directories` crate
 pulls in an MPL-2.0 dependency) for default profile, output dir and tool paths. Progress via `indicatif`; non-TTY output is plain lines suitable for Actions logs.
@@ -328,14 +330,27 @@ Phases 0 and 1 are implemented (first version, December 2026). Decisions taken a
   already there; otherwise it skips the folder unless `--rebuild` is given. Manifests and other
   hidden files are never copied to the device.
 - **The Action builds from source** and caches the binary until releases exist.
-- **Requirements come in a container, not an installer** (decided by the maintainer, December 2026,
-  instead of a `fincast setup` command that downloads tools onto the host). `Dockerfile` builds
-  fincast and installs ffmpeg (Ubuntu package), yt-dlp (`pip install "yt-dlp[default]"`) and Deno
-  (pinned release, SHA-256 checked). `scripts/fincast-docker.sh` runs it with the host output
-  folder bound to `/out`, rewrites host paths (`-o`, `--from`, `--to`, `--from-file`, `--cookies`)
-  into mounts, runs as the calling user, and has `build` and `update` (newest yt-dlp). The image
-  is built on the user's machine and is not published, because it contains GPL ffmpeg
-  (`docs/licensing.md`). Keep the script working under macOS's bash 3.2.
+- **Third-party executables live in a container; fincast runs on the host** (decided by the maintainer,
+  December 2026, instead of a `fincast setup` command that downloads tools onto the host).
+  With `--tools container`, `fincast-cli::container::Engine` turns every tool call into
+  `docker run --rm --init --user <owner> --mount <scratch>=<scratch> IMAGE tool ...` through the
+  `with_launcher` hooks on `YtDlp` and `Ffmpeg`. Rules to keep:
+  - The session's scratch directory is the only mount, under the same path on both sides. Files
+    are exchanged through it, not through pipes (ffmpeg needs seekable input, `--split` writes
+    several files). Output folder, device and the user's cookies file are never mounted; cookies
+    are copied into the scratch directory (mode 0600).
+  - ffmpeg and ffprobe run with `--network none`; only yt-dlp gets the network.
+  - The image (`fincast-tools:local`) comes from `crates/fincast-cli/tools.Dockerfile`, which is
+    embedded in the binary and needs no build context. It is built on first use; `update-ytdlp`
+    rebuilds it with `--pull` and a new `YTDLP_REFRESH`. Contents: ffmpeg (Ubuntu package),
+    yt-dlp (`pip install "yt-dlp[default]"`), Deno (pinned release, SHA-256 checked).
+  - The image is built on the user's machine and never published, because it contains GPL
+    ffmpeg (`docs/licensing.md`).
+  - `host` stays the default mode (the Action and existing setups use it). Not on Windows yet.
+  - One container per tool call is simple but costs start-up time; a long-lived container with
+    `exec` is the optimisation to consider if that hurts.
+  - `scripts/fincast-docker.sh` + the root `Dockerfile` are the secondary route (fincast inside
+    the container too, for hosts without Rust). Keep the script working under macOS's bash 3.2.
 - **yt-dlp needs a JavaScript runtime for YouTube.** fincast relies on yt-dlp finding Deno on
   PATH; the image and the Action install it, and `doctor` reports it.
 - Fixtures under `fixtures/ytdlp/` for YouTube, LinkedIn and Apple episodes are hand-written;

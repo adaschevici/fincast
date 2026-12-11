@@ -972,3 +972,264 @@ fn doctor_reports_tools() {
     assert!(stdout.contains("[error] yt-dlp was not found"), "{stdout}");
     assert!(stdout.contains("install ffmpeg"), "{stdout}");
 }
+
+// ---- --tools container ------------------------------------------------------
+
+/// Stand-in for Docker. `run` executes the tool on the host instead: the
+/// scratch directory is mounted under its own path, so the tools see the same
+/// files either way. Every call is logged, one per line.
+const FAKE_ENGINE: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_ENGINE_LOG"
+case "$1" in
+  --version) echo "fake engine" ;;
+  info) [ -z "${FAKE_ENGINE_DOWN:-}" ] ;;
+  image) [ -e "$FAKE_ENGINE_IMAGE" ] ;;
+  build) : > "$FAKE_ENGINE_IMAGE" ;;
+  run)
+    while [ $# -gt 0 ] && [ "$1" != "fincast-tools:local" ]; do shift; done
+    shift
+    tool=$1
+    shift
+    case "$tool" in
+      yt-dlp) exec "$FAKE_ENGINE_YTDLP" "$@" ;;
+      deno) echo "deno 9.8.7 (stable, release, test)" ;;
+      *) exec "$tool" "$@" ;;
+    esac
+    ;;
+esac
+"#;
+
+impl Sandbox {
+    /// A command that runs the tools through the stand-in engine. The host's
+    /// yt-dlp setting points nowhere, so only the engine can have run it.
+    fn container_command(&self, json_fixture: &str) -> Command {
+        let engine = self.dir.path().join("engine");
+        if !engine.exists() {
+            std::fs::write(&engine, FAKE_ENGINE).unwrap();
+            std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut command = self.command(json_fixture);
+        command
+            .env("FINCAST_YTDLP", "fincast-no-such-yt-dlp")
+            .env("FINCAST_ENGINE", &engine)
+            .env("FAKE_ENGINE_YTDLP", self.ytdlp())
+            .env("FAKE_ENGINE_LOG", self.dir.path().join("engine.log"))
+            .env("FAKE_ENGINE_IMAGE", self.dir.path().join("image-exists"))
+            .args(["--tools", "container"]);
+        command
+    }
+
+    fn engine_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.path().join("engine.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+#[test]
+fn container_mode_runs_every_tool_through_the_engine() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .container_command("rss-feed.json")
+        .args(["convert", FEED_URL, "-o"])
+        .arg(sandbox.out())
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stderr).contains("Building the fincast-tools:local image"),
+        "{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        files_in(&sandbox.out().join("01 Fincast Fixture Show")),
+        [
+            ".fincast.json",
+            "001 - Episode 1 Hello World.mp3",
+            "002 - Episode 2 Already small.mp3",
+            "003 - Episode 3 Uber Wasser - Finale.mp3",
+        ]
+    );
+
+    let calls = sandbox.engine_calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.starts_with("build "))
+            .count(),
+        1,
+        "the image is built once: {calls:#?}"
+    );
+    let runs: Vec<&String> = calls
+        .iter()
+        .filter(|call| call.starts_with("run "))
+        .collect();
+    let of = |tool: &str| -> Vec<&String> {
+        let marker = format!(" fincast-tools:local {tool} ");
+        runs.iter()
+            .copied()
+            .filter(|call| call.contains(&marker))
+            .collect()
+    };
+    assert!(
+        of("yt-dlp").len() >= 4,
+        "one resolve and three downloads: {runs:#?}"
+    );
+    assert!(
+        !of("ffmpeg").is_empty() && !of("ffprobe").is_empty(),
+        "{runs:#?}"
+    );
+    for call in &runs {
+        // Only the scratch directory is mounted, under its own path.
+        let mount = call.split("--mount ").nth(1).unwrap();
+        let mount = mount.split(' ').next().unwrap();
+        let source = mount.strip_prefix("type=bind,source=").unwrap();
+        let (source, target) = source.split_once(",target=").unwrap();
+        assert_eq!(source, target, "{call}");
+        assert!(source.contains("fincast-"), "{call}");
+        assert_eq!(call.matches("--mount").count(), 1, "{call}");
+        assert!(!call.contains(sandbox.out().to_str().unwrap()), "{call}");
+    }
+    for call in of("ffmpeg").iter().chain(of("ffprobe").iter()) {
+        assert!(call.contains("--network none"), "{call}");
+    }
+    for call in of("yt-dlp") {
+        assert!(!call.contains("--network"), "{call}");
+    }
+
+    // A second run finds the image and everything already converted.
+    let output = sandbox
+        .container_command("rss-feed.json")
+        .args(["convert", FEED_URL, "-o"])
+        .arg(sandbox.out())
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stdout).contains("Converted 0, already there 3"),
+        "{}",
+        text(&output.stdout)
+    );
+    let builds = sandbox
+        .engine_calls()
+        .iter()
+        .filter(|call| call.starts_with("build "))
+        .count();
+    assert_eq!(builds, 1);
+}
+
+#[test]
+fn container_mode_shares_a_private_copy_of_the_cookies() {
+    let sandbox = Sandbox::new();
+    let cookies = sandbox.dir.path().join("my-cookies.txt");
+    let secret = "SECRET-COOKIE-VALUE";
+    std::fs::write(&cookies, format!("# Netscape HTTP Cookie File\n{secret}\n")).unwrap();
+    let output = sandbox
+        .container_command("rss-feed.json")
+        .args(["plan", FEED_URL, "--cookies"])
+        .arg(&cookies)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let calls = sandbox.engine_calls();
+    let resolve = calls
+        .iter()
+        .find(|call| call.contains(" yt-dlp ") && call.contains("--cookies "))
+        .unwrap_or_else(|| panic!("yt-dlp got cookies: {calls:#?}"));
+    let passed = resolve.split("--cookies ").nth(1).unwrap();
+    let passed = passed.split(' ').next().unwrap();
+    assert!(passed.ends_with("/cookies.txt"), "{passed}");
+    assert!(
+        passed.contains("fincast-"),
+        "the copy is in the scratch directory: {passed}"
+    );
+    assert!(!resolve.contains("my-cookies.txt"), "{resolve}");
+    assert!(!Path::new(passed).exists(), "the copy is removed on exit");
+    assert!(calls.iter().all(|call| !call.contains(secret)));
+    assert!(!text(&output.stdout).contains(secret));
+    assert!(!text(&output.stderr).contains(secret));
+}
+
+#[test]
+fn doctor_and_update_work_in_container_mode() {
+    let sandbox = Sandbox::new();
+    // The config file selects the container; no flag needed.
+    let config = sandbox.dir.path().join("config.toml");
+    std::fs::write(&config, "tools = \"container\"\n").unwrap();
+    let mut command = sandbox.container_command("rss-feed.json");
+    let output = command
+        .env("FINCAST_CONFIG", &config)
+        .arg("doctor")
+        .output()
+        .unwrap();
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains(
+            "[ok]    yt-dlp, ffmpeg and Deno run in the container image fincast-tools:local"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("[ok]    yt-dlp 2099.01.01 (in fincast-tools:local)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("JavaScript runtime for YouTube: deno 9.8.7"),
+        "{stdout}"
+    );
+    if ffmpeg_ready() {
+        assert_exit(&output, 0);
+    }
+
+    let output = sandbox
+        .container_command("rss-feed.json")
+        .arg("update-ytdlp")
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stdout).contains("yt-dlp in the fincast-tools:local image is now 2099.01.01"),
+        "{}",
+        text(&output.stdout)
+    );
+    let calls = sandbox.engine_calls();
+    let rebuild = calls
+        .iter()
+        .rfind(|call| call.starts_with("build "))
+        .unwrap();
+    assert!(
+        rebuild.contains("--pull --build-arg YTDLP_REFRESH="),
+        "{rebuild}"
+    );
+
+    // An engine that is not running is explained, not a stack of tool errors.
+    let output = sandbox
+        .container_command("rss-feed.json")
+        .env("FAKE_ENGINE_DOWN", "1")
+        .arg("doctor")
+        .output()
+        .unwrap();
+    assert!(matches!(output.status.code(), Some(1 | 2)));
+    assert!(
+        text(&output.stdout).contains("is installed but not running"),
+        "{}",
+        text(&output.stdout)
+    );
+    let output = sandbox
+        .container_command("rss-feed.json")
+        .env("FINCAST_ENGINE", "/nonexistent/docker")
+        .args(["plan", FEED_URL])
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    assert!(
+        text(&output.stderr).contains("Install Docker Desktop"),
+        "{}",
+        text(&output.stderr)
+    );
+}

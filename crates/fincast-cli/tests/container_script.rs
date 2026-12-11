@@ -123,7 +123,24 @@ fn first_convert_builds_the_image_and_mounts_the_output_folder() {
     assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
 
     let verbs: Vec<String> = host.calls().iter().map(|call| call[0].clone()).collect();
-    assert_eq!(verbs, ["info", "image", "build", "run"]);
+    // The tools image first, then the image that adds fincast to it.
+    assert_eq!(verbs, ["info", "image", "build", "build", "run"]);
+    let calls = host.calls();
+    assert!(has(&calls[2], &["-t", "fincast-tools:local"]), "{calls:?}");
+    assert!(
+        calls[2]
+            .iter()
+            .any(|arg| arg.ends_with("crates/fincast-cli/tools.Dockerfile")),
+        "{calls:?}"
+    );
+    assert!(
+        has(
+            &calls[3],
+            &["--build-arg", "TOOLS_IMAGE=fincast-tools:local"]
+        ),
+        "{calls:?}"
+    );
+    assert!(has(&calls[3], &["-t", "fincast:local"]), "{calls:?}");
 
     let out = host.work().join("fincast-out");
     assert!(out.is_dir(), "the output folder is created on the host");
@@ -158,7 +175,7 @@ fn first_convert_builds_the_image_and_mounts_the_output_folder() {
         .iter()
         .filter(|call| call[0] == "build")
         .count();
-    assert_eq!(builds, 1);
+    assert_eq!(builds, 2);
 }
 
 #[test]
@@ -290,7 +307,17 @@ fn update_rebuilds_with_a_fresh_ytdlp_layer() {
         build[refresh + 1].starts_with("YTDLP_REFRESH=20"),
         "{build:?}"
     );
-    assert!(has(build, &["-t", "fincast:test"]), "{build:?}");
+    assert!(has(build, &["-t", "fincast-tools:local"]), "{build:?}");
+    let full = calls
+        .iter()
+        .filter(|call| call[0] == "build")
+        .nth(1)
+        .unwrap();
+    assert!(has(full, &["-t", "fincast:test"]), "{full:?}");
+    assert!(
+        !has(full, &["--pull"]),
+        "a local base image cannot be pulled: {full:?}"
+    );
     // Then it reports the yt-dlp version from the new image.
     let version = calls.iter().find(|call| call[0] == "run").unwrap();
     assert!(

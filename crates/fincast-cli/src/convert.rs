@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use fincast_audio::Ffmpeg;
 use fincast_core::ordering::arrange;
 use fincast_core::pipeline::{DeviceNamer, Id3v23Tagger};
 use fincast_core::{
@@ -12,7 +11,7 @@ use fincast_core::{
 
 use crate::args::ConvertArgs;
 use crate::config::Config;
-use crate::context::{Session, arrange_options, collect_urls, now_unix};
+use crate::context::{COOKIES_COPY, Session, arrange_options, collect_urls, now_unix};
 use crate::outcome::Outcome;
 use crate::progress::Progress;
 use crate::sink::{DirSink, open_folder, save_manifest};
@@ -48,11 +47,7 @@ pub async fn run(args: ConvertArgs, config: &Config) -> anyhow::Result<Outcome> 
     }
     let output = args.output.clone().unwrap_or_else(|| config.output_dir());
     let session = Session::new(config, &args.select)?;
-    let transcoder = Ffmpeg::new(
-        &session.tools.ffmpeg,
-        &session.tools.ffprobe,
-        session.work.path(),
-    );
+    let transcoder = session.tools.ffmpeg_in(session.work.path());
     let sink = DirSink::new(&output);
     let progress = Progress::new();
     let job = Job {
@@ -286,6 +281,10 @@ impl Job<'_> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            if entry.file_name() == COOKIES_COPY {
+                // Needed by yt-dlp for the next item.
+                continue;
+            }
             let _ = if path.is_dir() {
                 std::fs::remove_dir_all(&path)
             } else {

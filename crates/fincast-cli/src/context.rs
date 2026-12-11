@@ -2,10 +2,11 @@
 //! URL resolution.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
+use fincast_audio::Ffmpeg;
 use fincast_core::ordering::ArrangeOptions;
 use fincast_core::{
     BackendChoice, Collection, CollectionKind, Date, Error, Plan, Result, Router, SourceKind,
@@ -16,7 +17,11 @@ use fincast_ytdlp::YtDlp;
 use tempfile::{NamedTempFile, TempDir};
 
 use crate::args::SelectArgs;
-use crate::config::Config;
+use crate::config::{Config, ToolsMode};
+use crate::container::Engine;
+
+/// Name of the cookies copy inside the scratch directory (container mode).
+pub const COOKIES_COPY: &str = "cookies.txt";
 
 /// Where the external programs are.
 #[derive(Debug, Clone)]
@@ -24,11 +29,22 @@ pub struct Tools {
     pub ytdlp: PathBuf,
     pub ffmpeg: PathBuf,
     pub ffprobe: PathBuf,
+    /// Set when the tools run inside the container image instead of on this computer.
+    pub container: Option<Engine>,
 }
 
 impl Tools {
-    /// Environment variable, then config file, then the plain name on PATH.
+    /// On the host: environment variable, then config file, then the plain
+    /// name on PATH. In the container: the plain names inside the image.
     pub fn locate(config: &Config) -> Tools {
+        if config.tools == Some(ToolsMode::Container) {
+            return Tools {
+                ytdlp: PathBuf::from(fincast_ytdlp::DEFAULT_PROGRAM),
+                ffmpeg: PathBuf::from("ffmpeg"),
+                ffprobe: PathBuf::from("ffprobe"),
+                container: Some(Engine::from_env()),
+            };
+        }
         let pick = |variable: &str, configured: &Option<PathBuf>, default: &str| {
             std::env::var_os(variable)
                 .filter(|value| !value.is_empty())
@@ -44,8 +60,61 @@ impl Tools {
             ),
             ffmpeg: pick("FINCAST_FFMPEG", &config.ffmpeg, "ffmpeg"),
             ffprobe: pick("FINCAST_FFPROBE", &config.ffprobe, "ffprobe"),
+            container: None,
         }
     }
+
+    /// yt-dlp working in `work`.
+    pub fn ytdlp_in(&self, work: &Path) -> YtDlp {
+        let ytdlp = YtDlp::new(&self.ytdlp, work);
+        match &self.container {
+            Some(engine) => {
+                let (program, args) = engine.launcher(work, true);
+                ytdlp.with_launcher(program, args)
+            }
+            None => ytdlp,
+        }
+    }
+
+    /// ffmpeg and ffprobe working in `work`. In the container they get no network.
+    pub fn ffmpeg_in(&self, work: &Path) -> Ffmpeg {
+        let ffmpeg = Ffmpeg::new(&self.ffmpeg, &self.ffprobe, work);
+        match &self.container {
+            Some(engine) => {
+                let (program, args) = engine.launcher(work, false);
+                ffmpeg.with_launcher(program, args)
+            }
+            None => ffmpeg,
+        }
+    }
+
+    /// Where a tool comes from, for `doctor`.
+    pub fn origin(&self, program: &Path) -> String {
+        match &self.container {
+            Some(engine) => format!("in {}", engine.image()),
+            None => program.display().to_string(),
+        }
+    }
+}
+
+/// Copies the cookies into the scratch directory, readable by the owner only,
+/// because that directory is all the container can see.
+fn share_cookies(source: &Path, work: &Path) -> anyhow::Result<PathBuf> {
+    let content = std::fs::read(source)
+        .with_context(|| format!("could not read the cookies file {}", source.display()))?;
+    let copy = work.join(COOKIES_COPY);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(&copy)
+        .and_then(|mut file| file.write_all(&content))
+        .context("could not copy the cookies into the scratch directory")?;
+    Ok(copy)
 }
 
 /// The user's opt-in cookies, as a file yt-dlp can read.
@@ -120,7 +189,18 @@ impl Session {
         }
         let work =
             TempDir::with_prefix("fincast-").context("could not create a scratch directory")?;
-        let ytdlp = || YtDlp::new(&tools.ytdlp, work.path()).with_cookies(cookies.path());
+        let mut cookies_path = cookies.path();
+        if let Some(engine) = &tools.container {
+            engine.ensure_ready()?;
+            if let Some(path) = &cookies_path {
+                cookies_path = Some(share_cookies(path, work.path())?);
+            }
+        }
+        let ytdlp = || {
+            tools
+                .ytdlp_in(work.path())
+                .with_cookies(cookies_path.clone())
+        };
         let router = Router::new(select.backend.into())
             .with_resolver(Box::new(ytdlp()))
             .with_acquirer(Box::new(ytdlp()));

@@ -70,8 +70,8 @@ later runs reuse the built program.
 The action installs Deno, the JavaScript runtime yt-dlp needs for YouTube, so
 what stops YouTube here is the sign-in check and not a missing tool.
 
-For YouTube you can either run fincast on your own computer (the
-[container](container.md) is the quickest way), or opt in to your own cookies:
+For YouTube you can either run fincast on your own computer (with
+[`--tools container`](container.md) nothing but Docker is needed), or opt in to your own cookies:
 
 1. Export your YouTube cookies as a `cookies.txt` file (Netscape format) from
    your browser.

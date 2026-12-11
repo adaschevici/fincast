@@ -3,6 +3,7 @@
 
 mod args;
 mod config;
+mod container;
 mod context;
 mod convert;
 mod device;
@@ -35,7 +36,10 @@ fn init_logging(verbose: u8) {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<Outcome> {
-    let config = config::Config::load()?;
+    let mut config = config::Config::load()?;
+    if let Some(tools) = cli.tools {
+        config.tools = Some(tools);
+    }
     match cli.command {
         Command::Plan(args) => plan::run(args, &config).await,
         Command::Convert(args) => convert::run(args, &config).await,

@@ -29,13 +29,15 @@ these do not affect fincast's license.
 
 ### The container image
 
-The repository contains a `Dockerfile`, which is a recipe: building it
-downloads Ubuntu's ffmpeg packages (a **GPL** build), yt-dlp and its Python
+The repository contains `crates/fincast-cli/tools.Dockerfile` (also embedded
+in the fincast binary as text, for `--tools container`) and a `Dockerfile`
+that adds fincast on top. Both are recipes: building them downloads Ubuntu's
+ffmpeg packages (a **GPL** build), yt-dlp and its Python
 dependencies from PyPI, and Deno from its GitHub releases, onto the machine
 that runs the build. The fincast project **does not publish the resulting
 image**, so it distributes none of these.
 
-**Flag:** an image built from this Dockerfile is a bundle that contains GPL
+**Flag:** an image built from these recipes is a bundle that contains GPL
 software. Whoever pushes such an image to a registry redistributes that
 software and takes on its licences' obligations (for the GPL parts: offering
 the corresponding source, keeping the licence texts). Decide this explicitly

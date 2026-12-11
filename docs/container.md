@@ -1,92 +1,124 @@
-# Running fincast in a container
+# Keeping the third-party tools in a container
 
-The container holds fincast and everything it needs: yt-dlp, ffmpeg/ffprobe
-and Deno (the JavaScript runtime yt-dlp uses for YouTube). Nothing is
-installed on your computer except Docker. The MP3s are written into a folder
-on your computer.
+fincast drives three programs it did not write: yt-dlp, ffmpeg/ffprobe and
+Deno (the JavaScript runtime yt-dlp uses for YouTube). With `--tools container`
+they are not installed on your computer at all. fincast runs on your computer
+and starts each tool inside a container image that it builds itself.
+
+```
+your computer                               container (fincast-tools:local)
+─────────────                               ───────────────────────────────
+fincast  ── docker run … yt-dlp …  ───────► yt-dlp + Deno   (network)
+         ── docker run … ffprobe … ───────► ffprobe         (no network)
+         ── docker run … ffmpeg …  ───────► ffmpeg          (no network)
+   │                                             │
+   │        one scratch folder, mounted          │
+   ◄─────────────────────────────────────────────┘
+   │
+   ├─ tags and names the MP3s, writes them to ./fincast-out
+   └─ `fincast sync` copies them to the headphones, directly
+```
+
+What that buys:
+
+- **Nothing to install except Docker** (and fincast). No Python, no ffmpeg, no
+  Deno on your computer, and nothing to keep up to date by hand.
+- **The tools see one scratch folder and nothing else**: not your home
+  folder, not the output folder, not the headphones. ffmpeg and ffprobe, which
+  parse files from the internet, run without network access.
+- **Your files are written by fincast itself**, so the output folder and the
+  copy to the headphones never pass through Docker's file sharing.
 
 ## One-time setup
 
 1. Install [Docker Desktop](https://docs.docker.com/get-started/get-docker/)
    (or Docker Engine / Podman on Linux) and start it.
-2. From the fincast folder:
+2. Build fincast (needs [Rust](https://rustup.rs)):
 
    ```
-   bash scripts/fincast-docker.sh doctor
+   cargo install --path crates/fincast-cli
    ```
 
-   The first run builds the image, which takes a few minutes and about 1 GB of
-   disk space. `doctor` should end with "Everything fincast needs is in place."
+3. Tell fincast to use the container, once, in its config file (`fincast doctor`
+   prints where that file goes):
+
+   ```toml
+   tools = "container"
+   ```
+
+   Or per command with `--tools container`, or with `FINCAST_TOOLS=container`
+   in the environment.
+
+4. Check:
+
+   ```
+   fincast doctor
+   ```
+
+   The first run builds the image (a few minutes, about 1 GB). `doctor` should
+   say the tools run in the container image and end with "Everything fincast
+   needs is in place."
 
 ## Each time
 
+Exactly as without a container:
+
 ```
-bash scripts/fincast-docker.sh plan    <URL>...   # dry run
-bash scripts/fincast-docker.sh convert <URL>...   # MP3s land in ./fincast-out
-bash scripts/fincast-docker.sh sync               # copy them onto the headphones
+fincast plan <URL>...
+fincast convert <URL>...
+fincast sync
 ```
 
-Every fincast option works the same as without the container, for example
-`convert <URL> --limit 5 --profile speech --normalize`.
-
-The script can be run from any folder; `./fincast-out` is relative to where
-you run it. Each MP3 appears in the output folder as soon as it is finished,
-so an interrupted run keeps what it already converted, and the next run only
-fetches what is missing.
-
-### Paths on your computer
-
-The container cannot see your files, so the script mounts the ones you name:
-
-| You pass | What happens |
-|---|---|
-| `-o DIR` (convert), `--from DIR` (sync), or `FINCAST_OUT=DIR` | `DIR` is the output folder. Default: `./fincast-out`. |
-| `--to DIR` (sync) | The headphones' mount point. Left out, the script looks for a drive called `SWIM PRO`. |
-| `--from-file FILE` | A list of URLs, mounted read-only. |
-| `--cookies FILE` | Your own cookies.txt (opt-in), mounted read-only. |
-
-Files are written as your own user, not as root.
-
-### Keeping yt-dlp current
+## Keeping yt-dlp current
 
 Sites change often and yt-dlp follows with frequent releases. When downloads
 start failing, or `doctor` says yt-dlp is old:
 
 ```
-bash scripts/fincast-docker.sh update
+fincast update-ytdlp
 ```
 
-This rebuilds the image with the newest yt-dlp (and refreshed base images) and
-prints the new version. After updating the fincast source itself, run
-`bash scripts/fincast-docker.sh build`.
+In container mode this rebuilds the image with the newest yt-dlp (and
+refreshed base images) and prints the new version.
+
+## How files move
+
+Every run creates a private scratch folder in your temporary directory and
+mounts it into each container under the same path. yt-dlp downloads into it,
+ffmpeg converts inside it, and fincast then reads the result, adds the tags
+and writes the final MP3 to the output folder. The scratch folder is emptied
+after each item and removed when fincast exits.
+
+Files are exchanged through that folder rather than piped through
+stdin/stdout, because ffmpeg and ffprobe need to seek in many formats (MP4
+audio keeps its index at the end), and `--split` writes several files.
+
+If you pass `--cookies FILE`, fincast puts a private copy of the file into the
+scratch folder for yt-dlp; your own file is not mounted and not modified.
+
+Containers run as your user, are removed after each call (`--rm`), and cost
+roughly a second of start-up per tool call on Docker Desktop.
 
 ## Settings
 
-| Variable | Meaning |
+| Setting | Meaning |
 |---|---|
-| `FINCAST_OUT` | Output folder on your computer. |
-| `FINCAST_IMAGE` | Image name (default `fincast:local`). |
-| `FINCAST_ENGINE` | `docker` or `podman` (default: whichever is installed). |
-| `FINCAST_DOCKER_ARGS` | Extra arguments for `docker run`, separated by spaces. |
-| `FINCAST_BUILD_ARGS` | Extra arguments for `docker build`, separated by spaces. |
-| `FINCAST_COOKIES` | cookies.txt content, handed to the container when set (never printed). |
+| `--tools host\|container`, `FINCAST_TOOLS`, `tools = "…"` in the config | Where the tools run. Default `host`. |
+| `FINCAST_ENGINE` | `docker` or `podman` (default: Docker, else Podman). |
+| `FINCAST_TOOLS_IMAGE` | Image name (default `fincast-tools:local`). |
+| `FINCAST_DOCKER_ARGS` | Extra arguments for every `run`, separated by spaces. |
+| `FINCAST_BUILD_ARGS` | Extra arguments for `build`, separated by spaces. |
 
-## Without the script
-
-```
-docker build -t fincast:local .
-docker run --rm --init --user "$(id -u):$(id -g)" \
-  --mount "type=bind,source=$PWD/fincast-out,target=/out" \
-  fincast:local convert <URL>
-```
-
-The image's default output directory is `/out` (`FINCAST_OUTPUT`).
+In container mode `FINCAST_YTDLP`, `FINCAST_FFMPEG` and `FINCAST_FFPROBE` are
+ignored: the tools are the ones in the image.
 
 ## What is in the image
 
+The recipe is `crates/fincast-cli/tools.Dockerfile`. It is embedded in the
+fincast binary, so the image can be built from any folder.
+
 | Part | Where it comes from |
 |---|---|
-| fincast | Built from this source in a `rust:1-slim-bookworm` stage. |
 | ffmpeg, ffprobe | Ubuntu 24.04 packages (a GPL build with `libmp3lame`). |
 | yt-dlp | `pip install "yt-dlp[default]"` into its own virtual environment, newest release at build time. |
 | Deno | Pinned release from GitHub, checked against its SHA-256. |
@@ -94,13 +126,33 @@ The image's default output directory is `/out` (`FINCAST_OUTPUT`).
 The image is built on your machine and stays there. fincast does not publish
 images; if you publish one, read [licensing.md](licensing.md) first.
 
-## Limits and things to verify
+## Limits
 
-- `sync` through the container writes to the headphones through Docker's file
-  sharing. Files are still created one at a time in play order, but this path
-  has not been tested on a real device (see [device-notes.md](device-notes.md)).
-  On macOS, Docker Desktop must be allowed to share `/Volumes` (it is in the
-  default list under Settings → Resources → File sharing).
-- Podman is supported by the script but less tested than Docker.
-- YouTube may ask a home connection to sign in less often than a datacenter,
-  but it can still happen; fincast reports it and does not work around it.
+- Not on Windows yet (the scratch folder's path cannot be mirrored into a
+  Linux container); use `--tools host` there.
+- On macOS, Docker Desktop must be allowed to share your temporary directory
+  (`/var/folders` and `/private` are in its default list under Settings →
+  Resources → File sharing).
+- Podman is supported but less tested than Docker.
+- Tested on Linux x86-64; the first run on an Apple Silicon Mac still needs
+  checking.
+
+## Alternative: fincast inside the container too
+
+If you would rather not build fincast on your computer (no Rust),
+`scripts/fincast-docker.sh` runs fincast itself in a container on top of the
+same tools image and mounts your output folder into it:
+
+```
+bash scripts/fincast-docker.sh doctor
+bash scripts/fincast-docker.sh convert <URL>...   # MP3s land in ./fincast-out
+bash scripts/fincast-docker.sh sync
+bash scripts/fincast-docker.sh update             # newest yt-dlp
+```
+
+It turns `-o DIR`, `--from DIR`, `--to DIR`, `--from-file FILE` and
+`--cookies FILE` into mounts; `bash scripts/fincast-docker.sh --help` lists its
+settings. The trade-off is the reverse of the above: nothing but Docker is
+needed, but fincast's own file writing, including the copy to the headphones,
+goes through Docker's file sharing, which is untested on a real device
+(see [device-notes.md](device-notes.md)).

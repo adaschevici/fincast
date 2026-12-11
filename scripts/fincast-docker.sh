@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Runs fincast inside a container that already holds yt-dlp, ffmpeg and Deno,
-# and writes the MP3s into a folder on this machine. Nothing but Docker (or
-# Podman) has to be installed here. Run it through bash:
+# Runs fincast itself inside a container, together with yt-dlp, ffmpeg and
+# Deno, and writes the MP3s into a folder on this machine. Nothing but Docker
+# (or Podman) has to be installed here, not even Rust.
+#
+# If you have fincast built on this machine, prefer `fincast --tools container`:
+# then only the third-party tools run in a container (docs/container.md).
+#
+# Run it through bash:
 #
 #   bash scripts/fincast-docker.sh convert URL...   MP3s land in ./fincast-out
 #   bash scripts/fincast-docker.sh plan URL...      dry run
@@ -19,6 +24,7 @@
 # Environment:
 #   FINCAST_OUT          output folder on this machine
 #   FINCAST_IMAGE        image name (default fincast:local)
+#   FINCAST_TOOLS_IMAGE  name of the tools image it is built on (default fincast-tools:local)
 #   FINCAST_ENGINE       docker or podman (default: whichever is installed)
 #   FINCAST_DOCKER_ARGS  extra arguments for "run", separated by spaces
 #   FINCAST_BUILD_ARGS   extra arguments for "build", separated by spaces
@@ -47,6 +53,7 @@ absolute() {
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_dir=$(dirname "$script_dir")
 image=${FINCAST_IMAGE:-fincast:local}
+tools_image=${FINCAST_TOOLS_IMAGE:-fincast-tools:local}
 
 if [ $# -eq 0 ]; then
   usage
@@ -84,10 +91,15 @@ split_words() {
   set +f
 }
 
+# Builds the tools image (yt-dlp, ffmpeg, Deno), then the image that adds
+# fincast to it. Arguments go to the tools build.
 build_image() {
   local extra=()
   split_words extra "${FINCAST_BUILD_ARGS:-}"
-  "$engine" build ${extra[@]+"${extra[@]}"} "$@" -t "$image" "$repo_dir"
+  "$engine" build ${extra[@]+"${extra[@]}"} "$@" -t "$tools_image" \
+    -f "$repo_dir/crates/fincast-cli/tools.Dockerfile" "$script_dir"
+  "$engine" build ${extra[@]+"${extra[@]}"} --build-arg "TOOLS_IMAGE=$tools_image" \
+    -t "$image" "$repo_dir"
 }
 
 case "$1" in
