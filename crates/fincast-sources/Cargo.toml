@@ -1,0 +1,29 @@
+[package]
+name = "fincast-sources"
+description = "Native source resolvers for fincast (podcasts first; YouTube and LinkedIn later)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = ["podcast"]
+# Apple Podcasts: show id to public RSS feed URL through the iTunes Lookup API.
+podcast = ["dep:reqwest", "dep:serde"]
+# Placeholders for roadmap phases 5 and 6.
+youtube = []
+linkedin = []
+
+[dependencies]
+fincast-core.workspace = true
+reqwest = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
+wiremock.workspace = true
+
+[lints]
+workspace = true

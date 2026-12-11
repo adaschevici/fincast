@@ -1,0 +1,41 @@
+{
+  "id": "7123456789012345678",
+  "formats": [
+    {
+      "format_id": "mp4-640p-30fp-crf28",
+      "url": "https://dms.example.invalid/playlist/vid/v2/abc/mp4-640p-30fp-crf28/0/1",
+      "ext": "mp4",
+      "width": 640,
+      "height": 360,
+      "tbr": 350.0,
+      "protocol": "https"
+    }
+  ],
+  "title": null,
+  "like_count": 120,
+  "uploader": "Jane Example",
+  "thumbnail": "https://media.example.invalid/thumb.jpg",
+  "description": "How we cut our build times in half.\n\nA short walkthrough of what worked and what did not.",
+  "subtitles": {},
+  "timestamp": 1717408800,
+  "upload_date": "20240603",
+  "webpage_url": "https://www.linkedin.com/posts/janeexample_build-times-activity-7123456789012345678-AbCd",
+  "original_url": "https://www.linkedin.com/posts/janeexample_build-times-activity-7123456789012345678-AbCd",
+  "webpage_url_basename": "janeexample_build-times-activity-7123456789012345678-AbCd",
+  "webpage_url_domain": "linkedin.com",
+  "extractor": "linkedin",
+  "extractor_key": "LinkedIn",
+  "playlist": null,
+  "playlist_index": null,
+  "display_id": "7123456789012345678",
+  "fulltitle": null,
+  "duration": 95.4,
+  "epoch": 1796979152,
+  "_type": "video",
+  "_version": {
+    "version": "2026.12.06",
+    "current_git_head": null,
+    "release_git_head": "7912b5ffb83f2ec6781f7945c295edd493522224",
+    "repository": "yt-dlp/yt-dlp"
+  }
+}

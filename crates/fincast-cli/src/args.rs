@@ -1,0 +1,260 @@
+//! Command line definition.
+
+use std::path::PathBuf;
+
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+use fincast_core::{AudioProfile, BackendChoice, Order};
+
+/// Turn podcasts, YouTube and LinkedIn videos into ordered, tagged MP3
+/// folders for a Shokz OpenSwim Pro.
+///
+/// For personal offline listening of content you have the right to access.
+/// fincast never circumvents DRM and never works around sign-in or bot checks.
+#[derive(Debug, Parser)]
+#[command(name = "fincast", version, propagate_version = true)]
+pub struct Cli {
+    /// More logging on stderr (-v: info, -vv: debug).
+    #[arg(short, long, action = ArgAction::Count, global = true)]
+    pub verbose: u8,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Dry run: show what the URLs resolve to, in play order.
+    Plan(PlanArgs),
+    /// Download, convert to MP3, tag and name into an output folder.
+    Convert(ConvertArgs),
+    /// Copy an output folder onto the device, one file at a time in play order.
+    Sync(SyncArgs),
+    /// Check yt-dlp, ffmpeg, the device and the configuration.
+    Doctor,
+    /// Update yt-dlp with its own updater (`yt-dlp -U`).
+    UpdateYtdlp,
+}
+
+/// `--profile`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ProfileArg {
+    /// MP3 CBR 64 kbps mono 44.1 kHz (default for podcasts, feeds, LinkedIn).
+    Speech,
+    /// MP3 CBR 160 kbps stereo 44.1 kHz (default for YouTube).
+    Music,
+    /// Keep MP3 input as it is and only retag; other formats use the music settings.
+    Source,
+}
+
+impl From<ProfileArg> for AudioProfile {
+    fn from(profile: ProfileArg) -> AudioProfile {
+        match profile {
+            ProfileArg::Speech => AudioProfile::Speech,
+            ProfileArg::Music => AudioProfile::Music,
+            ProfileArg::Source => AudioProfile::Source,
+        }
+    }
+}
+
+/// `--backend`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum BackendArg {
+    /// Native code where it exists, otherwise yt-dlp.
+    #[default]
+    Auto,
+    /// Only fincast's own code (not available for any source yet).
+    Native,
+    /// Only yt-dlp.
+    Ytdlp,
+}
+
+impl From<BackendArg> for BackendChoice {
+    fn from(backend: BackendArg) -> BackendChoice {
+        match backend {
+            BackendArg::Auto => BackendChoice::Auto,
+            BackendArg::Native => BackendChoice::Native,
+            BackendArg::Ytdlp => BackendChoice::Ytdlp,
+        }
+    }
+}
+
+/// `--order`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OrderArg {
+    /// Oldest episode first (default for podcasts and channels).
+    Oldest,
+    /// Newest episode first.
+    Newest,
+}
+
+impl From<OrderArg> for Order {
+    fn from(order: OrderArg) -> Order {
+        match order {
+            OrderArg::Oldest => Order::Oldest,
+            OrderArg::Newest => Order::Newest,
+        }
+    }
+}
+
+/// Options shared by `plan` and `convert`: what to resolve and how to order it.
+#[derive(Debug, Args)]
+pub struct SelectArgs {
+    /// Apple Podcasts, YouTube, LinkedIn or podcast RSS feed URLs.
+    #[arg(value_name = "URL")]
+    pub urls: Vec<String>,
+
+    /// Also read URLs from a file: one per line, `#` starts a comment.
+    #[arg(long, value_name = "FILE")]
+    pub from_file: Option<PathBuf>,
+
+    /// Which backend resolves and downloads.
+    #[arg(long, value_enum, default_value_t)]
+    pub backend: BackendArg,
+
+    /// Play order for podcasts and channels. Playlists always keep their own order.
+    #[arg(long, value_enum)]
+    pub order: Option<OrderArg>,
+
+    /// Keep at most N items: the most recent N of a podcast or channel, the first N of a playlist.
+    #[arg(long, value_name = "N")]
+    pub limit: Option<usize>,
+
+    /// Only items published on or after this date (YYYY-MM-DD), or within the last N days (e.g. 7d).
+    #[arg(long, value_name = "DATE")]
+    pub since: Option<String>,
+
+    /// Opt in to your own cookies (Netscape cookies.txt) for content your account can see.
+    #[arg(
+        long,
+        value_name = "FILE",
+        env = "FINCAST_COOKIES_FILE",
+        hide_env_values = true
+    )]
+    pub cookies: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct PlanArgs {
+    #[command(flatten)]
+    pub select: SelectArgs,
+
+    /// Print the plans as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ConvertArgs {
+    #[command(flatten)]
+    pub select: SelectArgs,
+
+    /// Output directory (default: `output` from the config file, else ./fincast-out).
+    #[arg(short, long, value_name = "DIR")]
+    pub output: Option<PathBuf>,
+
+    /// Output profile (default depends on the source).
+    #[arg(long, value_enum)]
+    pub profile: Option<ProfileArg>,
+
+    /// Split long items into chunks of this many minutes.
+    #[arg(long, value_name = "MIN", value_parser = clap::value_parser!(u32).range(1..))]
+    pub split: Option<u32>,
+
+    /// Loudness-normalize to about -16 LUFS (EBU R128) so items play at similar volume.
+    #[arg(long)]
+    pub normalize: bool,
+
+    /// Put everything into one folder with this name instead of one folder per show or playlist.
+    #[arg(long, value_name = "NAME")]
+    pub collection: Option<String>,
+
+    /// Convert items again even if the folder's manifest already lists them.
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    /// The fincast output directory to copy from (default: the convert output directory).
+    #[arg(long, value_name = "DIR")]
+    pub from: Option<PathBuf>,
+
+    /// The device's mount point, e.g. "/Volumes/SWIM PRO" (default: auto-detect).
+    #[arg(long, value_name = "DIR")]
+    pub to: Option<PathBuf>,
+
+    /// Show what would be copied without touching the device.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Delete and re-copy device folders whose order can no longer be guaranteed by appending.
+    #[arg(long)]
+    pub rebuild: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn command_line_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_the_documented_surface() {
+        let cli = Cli::try_parse_from([
+            "fincast",
+            "convert",
+            "https://example.org/feed.xml",
+            "-o",
+            "out",
+            "--profile",
+            "speech",
+            "--backend",
+            "ytdlp",
+            "--order",
+            "newest",
+            "--limit",
+            "5",
+            "--since",
+            "2024-01-01",
+            "--split",
+            "15",
+            "--normalize",
+            "--cookies",
+            "c.txt",
+            "--collection",
+            "Mix",
+            "--force",
+        ])
+        .unwrap();
+        let Command::Convert(args) = cli.command else {
+            panic!("expected convert")
+        };
+        assert_eq!(args.select.urls, ["https://example.org/feed.xml"]);
+        assert_eq!(args.profile, Some(ProfileArg::Speech));
+        assert_eq!(args.select.backend, BackendArg::Ytdlp);
+        assert_eq!(args.select.limit, Some(5));
+        assert_eq!(args.split, Some(15));
+        assert!(args.normalize && args.force);
+
+        assert!(
+            Cli::try_parse_from([
+                "fincast",
+                "sync",
+                "--from",
+                "out",
+                "--to",
+                "/Volumes/SWIM PRO"
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["fincast", "plan", "--json", "https://youtu.be/x"]).is_ok());
+        assert!(Cli::try_parse_from(["fincast", "doctor"]).is_ok());
+        assert!(Cli::try_parse_from(["fincast", "convert", "u", "--split", "0"]).is_err());
+        assert!(Cli::try_parse_from(["fincast", "convert", "u", "--profile", "flac"]).is_err());
+    }
+}

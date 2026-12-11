@@ -1,0 +1,934 @@
+//! End-to-end tests of the `fincast` binary.
+//!
+//! yt-dlp is replaced by `fixtures/bin/fake-yt-dlp` (a shell script, hence
+//! Unix only) so nothing touches the network. Conversion tests need a real
+//! `ffmpeg`; without it they skip, unless `FINCAST_REQUIRE_FFMPEG` is set.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use id3::TagLike;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+fn fixture(relative: &str) -> PathBuf {
+    repo().join("fixtures").join(relative)
+}
+
+fn ffmpeg_ready() -> bool {
+    let found = ["ffmpeg", "ffprobe"].iter().all(|tool| {
+        Command::new(tool)
+            .arg("-version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    });
+    if !found {
+        assert!(
+            std::env::var_os("FINCAST_REQUIRE_FFMPEG").is_none(),
+            "FINCAST_REQUIRE_FFMPEG is set but ffmpeg/ffprobe are not on PATH"
+        );
+        eprintln!("skipping: ffmpeg/ffprobe not found on PATH");
+    }
+    found
+}
+
+/// A scratch area with an output directory, a yt-dlp call log and no config.
+struct Sandbox {
+    dir: tempfile::TempDir,
+}
+
+impl Sandbox {
+    fn new() -> Sandbox {
+        Sandbox {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn out(&self) -> PathBuf {
+        self.dir.path().join("out")
+    }
+
+    fn log(&self) -> PathBuf {
+        self.dir.path().join("ytdlp.log")
+    }
+
+    /// Lines the fake yt-dlp logged that were downloads (not resolves).
+    fn downloads(&self) -> usize {
+        std::fs::read_to_string(self.log())
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("--output"))
+            .count()
+    }
+
+    fn command(&self, json_fixture: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fincast"));
+        command
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.dir.path())
+            .env("FINCAST_CONFIG", self.dir.path().join("no-config.toml"))
+            .env("FINCAST_YTDLP", fixture("bin/fake-yt-dlp"))
+            .env("FAKE_YTDLP_JSON", fixture("ytdlp").join(json_fixture))
+            .env("FAKE_YTDLP_MEDIA_DIR", fixture("audio"))
+            .env("FAKE_YTDLP_LOG", self.log())
+            // Anything that slipped through to the network would fail fast.
+            .env("FINCAST_ITUNES_URL", "http://127.0.0.1:9");
+        command
+    }
+
+    fn convert(&self, json_fixture: &str, url: &str, extra: &[&str]) -> Output {
+        self.command(json_fixture)
+            .args(["convert", url, "-o"])
+            .arg(self.out())
+            .args(extra)
+            .output()
+            .unwrap()
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap_or_else(|err| panic!("{}: {err}", dir.display()))
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn assert_exit(output: &Output, code: i32) {
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&output.stdout),
+        text(&output.stderr)
+    );
+}
+
+const FEED_URL: &str = "https://feeds.example.org/feed.xml";
+const PLAYLIST_URL: &str =
+    "https://www.youtube.com/playlist?list=PLfixture0000000000000000000000001";
+
+#[test]
+fn podcast_feed_becomes_an_ordered_tagged_folder_and_reruns_are_incremental() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    let output = sandbox.convert("rss-feed.json", FEED_URL, &[]);
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stdout).contains("Converted 3, already there 0, failed 0"),
+        "{}",
+        text(&output.stdout)
+    );
+
+    let folder = sandbox.out().join("01 Fincast Fixture Show");
+    assert_eq!(
+        files_in(&folder),
+        [
+            ".fincast.json",
+            "001 - Episode 1 Hello World.mp3",
+            "002 - Episode 2 Already small.mp3",
+            "003 - Episode 3 Uber Wasser - Finale.mp3",
+        ],
+        "oldest episode first, FAT-safe ASCII names"
+    );
+
+    let tag =
+        id3::Tag::read_from_path(folder.join("003 - Episode 3 Uber Wasser - Finale.mp3")).unwrap();
+    assert_eq!(tag.version(), id3::Version::Id3v23);
+    assert_eq!(
+        tag.title(),
+        Some("Episode 3: Über Wasser – \"Finale\"?"),
+        "tags keep the real title"
+    );
+    assert_eq!(tag.album(), Some("Fincast Fixture Show"));
+    assert_eq!(
+        tag.artist(),
+        Some("Fincast Fixture Show"),
+        "falls back to the show when no author is known"
+    );
+    assert_eq!((tag.track(), tag.total_tracks()), (Some(3), Some(3)));
+    assert_eq!(tag.year(), Some(2024));
+    assert_eq!(
+        tag.get("TDAT").and_then(|frame| frame.content().text()),
+        Some("0301")
+    );
+    assert_eq!(
+        tag.comments().next().unwrap().text,
+        "https://feeds.example.org/audio/tone-3s.m4a"
+    );
+    assert!(tag.pictures().next().is_none(), "no cover art by default");
+
+    // Episode 1 was a 128 kbps stereo MP3 with its own tags: re-encoded and retagged.
+    let tag = id3::Tag::read_from_path(folder.join("001 - Episode 1 Hello World.mp3")).unwrap();
+    assert_eq!(tag.title(), Some("Episode 1: Hello/World"));
+    assert_eq!(tag.frames().count(), 7, "only fincast's frames");
+
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(folder.join(".fincast.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        manifest["collection"]["id"],
+        "feed:https://feeds.example.org/feed.xml"
+    );
+    let ids: Vec<&str> = manifest["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "guid:fixture-ep-1",
+            "guid:fixture-ep-2",
+            "guid:fixture-ep-3"
+        ]
+    );
+    assert_eq!(sandbox.downloads(), 3);
+
+    // Second run: nothing new, nothing downloaded, same folder.
+    let output = sandbox.convert("rss-feed.json", FEED_URL, &[]);
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stdout).contains("Converted 0, already there 3, failed 0"),
+        "{}",
+        text(&output.stdout)
+    );
+    assert_eq!(sandbox.downloads(), 3, "no new downloads");
+    assert_eq!(files_in(&sandbox.out()), ["01 Fincast Fixture Show"]);
+
+    // Listened-to episodes that were deleted do not come back...
+    std::fs::remove_file(folder.join("001 - Episode 1 Hello World.mp3")).unwrap();
+    assert_exit(&sandbox.convert("rss-feed.json", FEED_URL, &[]), 0);
+    assert!(!folder.join("001 - Episode 1 Hello World.mp3").exists());
+    // ...unless forced.
+    assert_exit(
+        &sandbox.convert("rss-feed.json", FEED_URL, &["--force", "--limit", "3"]),
+        0,
+    );
+    assert!(folder.join("001 - Episode 1 Hello World.mp3").exists());
+    assert_eq!(
+        files_in(&folder).len(),
+        4,
+        "same names and numbers as before"
+    );
+}
+
+#[test]
+fn limit_keeps_the_most_recent_episodes_and_later_runs_append() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    assert_exit(
+        &sandbox.convert("rss-feed.json", FEED_URL, &["--limit", "2"]),
+        0,
+    );
+    let folder = sandbox.out().join("01 Fincast Fixture Show");
+    assert_eq!(
+        files_in(&folder),
+        [
+            ".fincast.json",
+            "001 - Episode 2 Already small.mp3",
+            "002 - Episode 3 Uber Wasser - Finale.mp3"
+        ]
+    );
+
+    // A wider run adds the older episode after the existing ones and says so.
+    let output = sandbox.convert("rss-feed.json", FEED_URL, &[]);
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stderr).contains("older than ones already in this folder"),
+        "{}",
+        text(&output.stderr)
+    );
+    assert!(folder.join("003 - Episode 1 Hello World.mp3").exists());
+}
+
+#[test]
+fn since_and_newest_order() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    let output = sandbox.convert(
+        "rss-feed.json",
+        FEED_URL,
+        &["--since", "2024-01-02", "--order", "newest"],
+    );
+    assert_exit(&output, 0);
+    assert_eq!(
+        files_in(&sandbox.out().join("01 Fincast Fixture Show")),
+        [
+            ".fincast.json",
+            "001 - Episode 3 Uber Wasser - Finale.mp3",
+            "002 - Episode 2 Already small.mp3"
+        ]
+    );
+}
+
+#[test]
+fn youtube_playlist_keeps_playlist_order_with_the_music_profile() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    let output = sandbox.convert("youtube-playlist.json", PLAYLIST_URL, &[]);
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stderr).contains("profile music"),
+        "{}",
+        text(&output.stderr)
+    );
+    let folder = sandbox.out().join("01 Swim Set Long & Steady");
+    assert_eq!(
+        files_in(&folder),
+        [
+            ".fincast.json",
+            "001 - Opening Theme (Live).mp3",
+            "002 - Zweites Stuck Wellen.mp3",
+            "003 - Closing Track.mp3",
+        ],
+        "private entry skipped, order kept"
+    );
+    let tag = id3::Tag::read_from_path(folder.join("002 - Zweites Stuck Wellen.mp3")).unwrap();
+    assert_eq!(tag.title(), Some("Zweites Stück: “Wellen”"));
+    assert_eq!(tag.artist(), Some("Künstler Zwei"));
+    assert_eq!(tag.album(), Some("Swim Set: Long & Steady"));
+    assert_eq!(
+        tag.comments().next().unwrap().text,
+        "https://www.youtube.com/watch?v=ccccccccc_3"
+    );
+    assert_eq!(tag.year(), None, "flat playlists carry no dates");
+}
+
+#[test]
+fn one_failing_item_gives_exit_code_2_and_the_rest_still_convert() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .command("youtube-playlist.json")
+        .env("FAKE_YTDLP_FAIL_MATCH", "ccccccccc_3")
+        .args(["convert", PLAYLIST_URL, "-o"])
+        .arg(sandbox.out())
+        .output()
+        .unwrap();
+    assert_exit(&output, 2);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("Converted 2, already there 0, failed 1"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Zweites Stück"),
+        "failure is named: {stdout}"
+    );
+    let folder = sandbox.out().join("01 Swim Set Long & Steady");
+    assert_eq!(
+        files_in(&folder),
+        [
+            ".fincast.json",
+            "001 - Opening Theme (Live).mp3",
+            "002 - Closing Track.mp3"
+        ]
+    );
+
+    // The failed item is retried on the next run and appended.
+    assert_exit(
+        &sandbox.convert("youtube-playlist.json", PLAYLIST_URL, &[]),
+        0,
+    );
+    assert!(folder.join("003 - Zweites Stuck Wellen.mp3").exists());
+}
+
+#[test]
+fn single_video_and_linkedin_post_are_filed_under_channel_and_author() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    assert_exit(
+        &sandbox.convert(
+            "youtube-video.json",
+            "https://youtu.be/fixtureVid1",
+            &["--profile", "speech"],
+        ),
+        0,
+    );
+    let linkedin =
+        "https://www.linkedin.com/posts/janeexample_build-times-activity-7123456789012345678-AbCd";
+    let output = sandbox.convert("linkedin-post.json", linkedin, &[]);
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stderr).contains("profile speech"),
+        "LinkedIn defaults to speech"
+    );
+
+    assert_eq!(
+        files_in(&sandbox.out()),
+        ["01 Fixture Talks", "02 Jane Example"]
+    );
+    assert_eq!(
+        files_in(&sandbox.out().join("01 Fixture Talks")),
+        [
+            ".fincast.json",
+            "001 - Why Swimmers Count Strokes A Short Talk.mp3"
+        ]
+    );
+    let post = "001 - How we cut our build times in half.mp3";
+    assert_eq!(
+        files_in(&sandbox.out().join("02 Jane Example")),
+        [".fincast.json", post]
+    );
+    let tag = id3::Tag::read_from_path(sandbox.out().join("02 Jane Example").join(post)).unwrap();
+    assert_eq!(tag.artist(), Some("Jane Example"));
+    assert_eq!(tag.comments().next().unwrap().text, linkedin);
+}
+
+#[test]
+fn collection_option_gathers_everything_in_one_folder() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    assert_exit(
+        &sandbox.convert(
+            "youtube-video.json",
+            "https://youtu.be/fixtureVid1",
+            &["--collection", "Monday Swim"],
+        ),
+        0,
+    );
+    let linkedin =
+        "https://www.linkedin.com/posts/janeexample_build-times-activity-7123456789012345678-AbCd";
+    assert_exit(
+        &sandbox.convert(
+            "linkedin-post.json",
+            linkedin,
+            &["--collection", "Monday Swim"],
+        ),
+        0,
+    );
+    assert_eq!(files_in(&sandbox.out()), ["01 Monday Swim"]);
+    let files = files_in(&sandbox.out().join("01 Monday Swim"));
+    assert_eq!(files.len(), 3);
+    assert!(files[1].starts_with("001 - Why Swimmers"));
+    assert!(files[2].starts_with("002 - How we cut"));
+}
+
+#[test]
+fn long_items_can_be_split_into_parts() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    let media = sandbox.dir.path().join("media");
+    std::fs::create_dir(&media).unwrap();
+    let status = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg("sine=frequency=440:duration=130:sample_rate=44100")
+        .args(["-c:a", "aac", "-b:a", "32k"])
+        .arg(media.join("long.m4a"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let output = sandbox
+        .command("youtube-video.json")
+        .env("FAKE_YTDLP_MEDIA_DIR", &media)
+        .env("FAKE_YTDLP_DEFAULT_MEDIA", "long.m4a")
+        .args([
+            "convert",
+            "https://youtu.be/fixtureVid1",
+            "--split",
+            "1",
+            "--profile",
+            "speech",
+            "-o",
+        ])
+        .arg(sandbox.out())
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let folder = sandbox.out().join("01 Fixture Talks");
+    assert_eq!(
+        files_in(&folder),
+        [
+            ".fincast.json",
+            "001 - Why Swimmers Count Strokes A Short Talk (part 01 of 03).mp3",
+            "001 - Why Swimmers Count Strokes A Short Talk (part 02 of 03).mp3",
+            "001 - Why Swimmers Count Strokes A Short Talk (part 03 of 03).mp3",
+        ]
+    );
+    let tag = id3::Tag::read_from_path(
+        folder.join("001 - Why Swimmers Count Strokes A Short Talk (part 02 of 03).mp3"),
+    )
+    .unwrap();
+    assert_eq!(
+        tag.title(),
+        Some("Why Swimmers Count Strokes: A Short Talk (part 2 of 3)")
+    );
+    let manifest = std::fs::read_to_string(folder.join(".fincast.json")).unwrap();
+    assert_eq!(
+        manifest.matches("(part 0").count(),
+        3,
+        "all parts recorded for the one item"
+    );
+}
+
+/// Serves one iTunes-lookup-shaped answer on a local port.
+fn serve_lookup_once(body: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    format!("http://{address}")
+}
+
+#[test]
+fn apple_show_goes_through_its_public_feed() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    let lookup = serve_lookup_once(include_str!("../../../fixtures/itunes/lookup-show.json"));
+    let output = sandbox
+        .command("rss-feed.json")
+        .env("FINCAST_ITUNES_URL", &lookup)
+        .args([
+            "convert",
+            "https://podcasts.apple.com/us/podcast/fixture-publisher-daily/id1200361736",
+            "--limit",
+            "1",
+            "-o",
+        ])
+        .arg(sandbox.out())
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let log = std::fs::read_to_string(sandbox.log()).unwrap();
+    assert!(
+        log.contains("https://feeds.example.org/daily.xml"),
+        "yt-dlp was given the public feed: {log}"
+    );
+
+    let folder = sandbox.out().join("01 Fixture Publisher Daily");
+    let file = folder.join("001 - Episode 3 Uber Wasser - Finale.mp3");
+    let tag = id3::Tag::read_from_path(file).unwrap();
+    assert_eq!(tag.album(), Some("Fixture Publisher Daily"));
+    assert_eq!(tag.artist(), Some("Fixture Publisher"));
+    let manifest = std::fs::read_to_string(folder.join(".fincast.json")).unwrap();
+    assert!(
+        manifest.contains("\"id\": \"apple:show:1200361736\""),
+        "{manifest}"
+    );
+}
+
+#[test]
+fn apple_show_without_public_feed_is_refused_with_exit_code_3() {
+    let sandbox = Sandbox::new();
+    let lookup = serve_lookup_once(include_str!("../../../fixtures/itunes/lookup-no-feed.json"));
+    let output = sandbox
+        .command("rss-feed.json")
+        .env("FINCAST_ITUNES_URL", &lookup)
+        .args([
+            "convert",
+            "https://podcasts.apple.com/us/podcast/members-only-stories/id1555555555",
+            "-o",
+        ])
+        .arg(sandbox.out())
+        .output()
+        .unwrap();
+    assert_exit(&output, 3);
+    assert!(
+        text(&output.stdout).contains("no public RSS feed"),
+        "{}",
+        text(&output.stdout)
+    );
+    assert!(
+        !sandbox.log().exists(),
+        "yt-dlp is never asked to try anyway"
+    );
+}
+
+#[test]
+fn spotify_is_refused_with_exit_code_3_and_never_reaches_a_backend() {
+    let sandbox = Sandbox::new();
+    for url in [
+        "https://open.spotify.com/show/4rOoJ6Egrf8K2IrywzwOMk",
+        "spotify:episode:0abc",
+        "https://open.spotify.com/track/1",
+    ] {
+        let output = sandbox.convert("rss-feed.json", url, &[]);
+        assert_exit(&output, 3);
+        assert!(
+            text(&output.stdout).contains("never downloads from Spotify"),
+            "{}",
+            text(&output.stdout)
+        );
+    }
+    assert!(
+        !sandbox.log().exists(),
+        "yt-dlp must not be run for Spotify links"
+    );
+    assert!(!sandbox.out().exists() || files_in(&sandbox.out()).is_empty());
+}
+
+#[test]
+fn drm_reported_by_the_backend_is_exit_code_3() {
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .command("youtube-video.json")
+        .env(
+            "FAKE_YTDLP_ERROR",
+            "[youtube] fixtureDrm1: This video is DRM protected",
+        )
+        .args(["convert", "https://youtu.be/fixtureDrm1", "-o"])
+        .arg(sandbox.out())
+        .output()
+        .unwrap();
+    assert_exit(&output, 3);
+    assert!(
+        text(&output.stdout).contains("never circumvents DRM"),
+        "{}",
+        text(&output.stdout)
+    );
+}
+
+#[test]
+fn drm_flagged_in_the_plan_is_refused_before_any_download() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.convert(
+        "youtube-video-drm.json",
+        "https://youtu.be/fixtureDrm1",
+        &[],
+    );
+    assert_exit(&output, 3);
+    assert_eq!(sandbox.downloads(), 0);
+}
+
+#[test]
+fn bot_check_is_reported_not_evaded() {
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .command("youtube-video.json")
+        .env(
+            "FAKE_YTDLP_ERROR",
+            "[youtube] x: Sign in to confirm you're not a bot.",
+        )
+        .args(["convert", "https://youtu.be/fixtureVid1", "-o"])
+        .arg(sandbox.out())
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    assert!(
+        text(&output.stdout).contains("does not work around bot checks"),
+        "{}",
+        text(&output.stdout)
+    );
+}
+
+#[test]
+fn plan_prints_a_table_or_json_and_writes_nothing() {
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .command("rss-feed.json")
+        .args(["plan", FEED_URL])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.starts_with("Fincast Fixture Show\n  3 item(s), feed"),
+        "{stdout}"
+    );
+    let first = stdout.find("Episode 1: Hello/World").unwrap();
+    let last = stdout.find("Episode 3:").unwrap();
+    assert!(first < last, "oldest first: {stdout}");
+
+    let output = sandbox
+        .command("rss-feed.json")
+        .args(["plan", "--json", "--limit", "1", FEED_URL])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let plans: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plans[0]["collection"]["kind"], "feed");
+    assert_eq!(plans[0]["backend"], "ytdlp");
+    assert_eq!(plans[0]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(plans[0]["items"][0]["id"], "guid:fixture-ep-3");
+    assert_eq!(sandbox.downloads(), 0);
+    assert!(!sandbox.out().exists());
+}
+
+#[test]
+fn native_backend_is_not_available_yet() {
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .command("rss-feed.json")
+        .args(["plan", "--backend", "native", FEED_URL])
+        .output()
+        .unwrap();
+    assert_exit(&output, 3);
+    assert!(
+        text(&output.stderr).contains("--backend auto"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+#[test]
+fn cookies_are_passed_as_a_private_temp_file_and_never_printed() {
+    let sandbox = Sandbox::new();
+    let secret = "# Netscape HTTP Cookie File\n.example.org\tTRUE\t/\tTRUE\t0\tSESSION\tsuper-secret-value\n";
+    let output = sandbox
+        .command("rss-feed.json")
+        .env("FINCAST_COOKIES", secret)
+        .args(["-vv", "plan", FEED_URL])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let log = std::fs::read_to_string(sandbox.log()).unwrap();
+    assert!(
+        log.contains("--cookies "),
+        "yt-dlp got a cookies file: {log}"
+    );
+    let everything = format!("{}{}{log}", text(&output.stdout), text(&output.stderr));
+    assert!(
+        !everything.contains("super-secret-value"),
+        "cookie content leaked"
+    );
+
+    let cookie_path = log
+        .split("--cookies ")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap();
+    assert!(
+        !Path::new(cookie_path).exists(),
+        "temporary cookies file is removed on exit"
+    );
+}
+
+#[test]
+fn missing_ytdlp_is_exit_code_1_with_install_advice() {
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .command("rss-feed.json")
+        .env("FINCAST_YTDLP", "fincast-no-such-yt-dlp")
+        .args(["plan", FEED_URL])
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    assert!(
+        text(&output.stderr).contains("yt-dlp was not found"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+#[test]
+fn bad_input_is_exit_code_1() {
+    let sandbox = Sandbox::new();
+    assert_exit(
+        &sandbox
+            .command("rss-feed.json")
+            .args(["plan", "not a url"])
+            .output()
+            .unwrap(),
+        1,
+    );
+    assert_exit(
+        &sandbox
+            .command("rss-feed.json")
+            .args(["plan", FEED_URL, "--since", "soon"])
+            .output()
+            .unwrap(),
+        1,
+    );
+    assert_exit(
+        &sandbox
+            .command("rss-feed.json")
+            .args(["convert"])
+            .output()
+            .unwrap(),
+        1,
+    );
+    let output = sandbox.convert(
+        "rss-feed.json",
+        FEED_URL,
+        &["--normalize", "--profile", "source"],
+    );
+    assert_exit(&output, 1);
+}
+
+#[test]
+fn urls_can_come_from_a_file() {
+    let sandbox = Sandbox::new();
+    let feeds = sandbox.dir.path().join("feeds.txt");
+    std::fs::write(
+        &feeds,
+        format!("# saved feeds\n{FEED_URL}  # the fixture show\n\n"),
+    )
+    .unwrap();
+    let output = sandbox
+        .command("rss-feed.json")
+        .args(["plan", "--from-file"])
+        .arg(&feeds)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(text(&output.stdout).contains("Fincast Fixture Show"));
+}
+
+#[test]
+fn convert_then_sync_puts_files_on_the_device_in_order() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    assert_exit(&sandbox.convert("rss-feed.json", FEED_URL, &[]), 0);
+    assert_exit(
+        &sandbox.convert("youtube-playlist.json", PLAYLIST_URL, &[]),
+        0,
+    );
+    let device = sandbox.dir.path().join("SWIM PRO");
+    std::fs::create_dir(&device).unwrap();
+
+    let output = sandbox
+        .command("rss-feed.json")
+        .args(["sync", "--from"])
+        .arg(sandbox.out())
+        .arg("--to")
+        .arg(&device)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    let copies: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("copy     "))
+        .collect();
+    assert_eq!(
+        copies,
+        [
+            "01 Fincast Fixture Show/001 - Episode 1 Hello World.mp3",
+            "01 Fincast Fixture Show/002 - Episode 2 Already small.mp3",
+            "01 Fincast Fixture Show/003 - Episode 3 Uber Wasser - Finale.mp3",
+            "02 Swim Set Long & Steady/001 - Opening Theme (Live).mp3",
+            "02 Swim Set Long & Steady/002 - Zweites Stuck Wellen.mp3",
+            "02 Swim Set Long & Steady/003 - Closing Track.mp3",
+        ]
+    );
+    assert_eq!(
+        files_in(&device.join("01 Fincast Fixture Show")).len(),
+        3,
+        "no manifest on the device"
+    );
+
+    // Nothing to do the second time.
+    let output = sandbox
+        .command("rss-feed.json")
+        .args(["sync", "--from"])
+        .arg(sandbox.out())
+        .arg("--to")
+        .arg(&device)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stdout).contains("Copied 0 file(s)"),
+        "{}",
+        text(&output.stdout)
+    );
+}
+
+#[test]
+fn sync_without_a_device_fails_clearly() {
+    let sandbox = Sandbox::new();
+    std::fs::create_dir(sandbox.out()).unwrap();
+    let output = sandbox
+        .command("rss-feed.json")
+        .args(["sync", "--from"])
+        .arg(sandbox.out())
+        .args(["--to", "/definitely/not/mounted"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    assert!(
+        text(&output.stderr).contains("Is the device connected"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+#[test]
+fn doctor_reports_tools() {
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .command("rss-feed.json")
+        .arg("doctor")
+        .output()
+        .unwrap();
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("yt-dlp 2099.01.01"), "{stdout}");
+    assert!(stdout.contains("cookies: not set"), "{stdout}");
+    if ffmpeg_ready() {
+        assert_exit(&output, 0);
+        assert!(stdout.contains("ffmpeg can encode MP3"), "{stdout}");
+    }
+
+    let output = sandbox
+        .command("rss-feed.json")
+        .env("FINCAST_YTDLP", "fincast-no-such-yt-dlp")
+        .env("FINCAST_FFMPEG", "fincast-no-such-ffmpeg")
+        .arg("doctor")
+        .output()
+        .unwrap();
+    assert!(
+        matches!(output.status.code(), Some(1 | 2)),
+        "{:?}",
+        output.status
+    );
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("[error] yt-dlp was not found"), "{stdout}");
+    assert!(stdout.contains("install ffmpeg"), "{stdout}");
+}

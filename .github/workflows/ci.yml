@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The audio and end-to-end tests need ffmpeg. They run on Linux and skip
+      # elsewhere; FINCAST_REQUIRE_FFMPEG turns a missing ffmpeg into a failure.
+      - name: Install ffmpeg
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          echo "FINCAST_REQUIRE_FFMPEG=1" >> "$GITHUB_ENV"
+      # Default tests never touch the network.
+      - run: cargo test --workspace --locked
+
+  wasm:
+    name: wasm32 check (fincast-core)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check -p fincast-core --target wasm32-unknown-unknown --locked
+
+  deny:
+    name: cargo-deny (licenses, advisories)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  action:
+    name: Action end to end (real yt-dlp, local feed)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Serve the fixture podcast feed locally
+        run: scripts/serve-fixture-feed.sh 8765 &
+      - uses: ./
+        id: fincast
+        with:
+          urls: http://127.0.0.1:8765/feed.xml
+          output: out
+          artifact-name: ci-fixture-mp3-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: "1"
+          fail-on-partial: "true"
+      - name: Check the result
+        env:
+          FILES: ${{ steps.fincast.outputs.files }}
+        run: |
+          test "$FILES" = "3"
+          ls -la "out/01 Fincast Fixture Show"
+          test -f "out/01 Fincast Fixture Show/001 - Episode 1 Hello World.mp3"
+          test -f "out/01 Fincast Fixture Show/002 - Episode 2 Already small.mp3"
+          test -f "out/01 Fincast Fixture Show/003 - Episode 3 Uber Wasser - Finale.mp3"

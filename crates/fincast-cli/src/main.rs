@@ -1,0 +1,68 @@
+//! `fincast`: podcasts, YouTube and LinkedIn videos to ordered, tagged MP3
+//! folders for a Shokz OpenSwim Pro.
+
+mod args;
+mod config;
+mod context;
+mod convert;
+mod device;
+mod doctor;
+mod outcome;
+mod plan;
+mod progress;
+mod sink;
+mod sync;
+
+use std::process::ExitCode;
+
+use clap::Parser;
+
+use crate::args::{Cli, Command};
+use crate::outcome::{EXIT_ERROR, Outcome};
+
+fn init_logging(verbose: u8) {
+    let level = match verbose {
+        0 => tracing::Level::WARN,
+        1 => tracing::Level::INFO,
+        _ => tracing::Level::DEBUG,
+    };
+    tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_writer(std::io::stderr)
+        .with_target(false)
+        .without_time()
+        .init();
+}
+
+async fn run(cli: Cli) -> anyhow::Result<Outcome> {
+    let config = config::Config::load()?;
+    match cli.command {
+        Command::Plan(args) => plan::run(args, &config).await,
+        Command::Convert(args) => convert::run(args, &config).await,
+        Command::Sync(args) => sync::run(args, &config),
+        Command::Doctor => doctor::run(&config).await,
+        Command::UpdateYtdlp => doctor::update_ytdlp(&config).await,
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    init_logging(cli.verbose);
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("error: could not start the async runtime: {err}");
+            return ExitCode::from(EXIT_ERROR);
+        }
+    };
+    match runtime.block_on(run(cli)) {
+        Ok(outcome) => ExitCode::from(outcome.exit_code()),
+        Err(err) => {
+            eprintln!("error: {err:#}");
+            ExitCode::from(EXIT_ERROR)
+        }
+    }
+}

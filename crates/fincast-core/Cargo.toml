@@ -1,0 +1,26 @@
+[package]
+name = "fincast-core"
+description = "Pure, WASM-safe core of fincast: models, pipeline traits, naming, tagging, manifests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+deunicode.workspace = true
+id3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+# Tests read cover art back; the library itself never decodes pictures.
+id3 = { workspace = true, features = ["decode_picture"] }
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[lints]
+workspace = true

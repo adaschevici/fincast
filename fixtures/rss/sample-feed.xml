@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>Fincast Fixture Show</title>
+    <link>{{BASE}}/</link>
+    <description>A tiny feed for offline tests. Newest episode first, like real feeds.</description>
+    <language>en</language>
+    <itunes:author>Fixture Publisher</itunes:author>
+    <item>
+      <title>Episode 3: Über Wasser – "Finale"?</title>
+      <guid isPermaLink="false">fixture-ep-3</guid>
+      <pubDate>Wed, 03 Jan 2024 06:00:00 +0000</pubDate>
+      <itunes:duration>3</itunes:duration>
+      <enclosure url="{{BASE}}/audio/tone-3s.m4a" length="20000" type="audio/x-m4a"/>
+    </item>
+    <item>
+      <title>Episode 2: Already small</title>
+      <guid isPermaLink="false">fixture-ep-2</guid>
+      <pubDate>Tue, 02 Jan 2024 06:00:00 +0000</pubDate>
+      <itunes:duration>3</itunes:duration>
+      <enclosure url="{{BASE}}/audio/speech-64k-mono-3s.mp3" length="25000" type="audio/mpeg"/>
+    </item>
+    <item>
+      <title>Episode 1: Hello/World</title>
+      <guid isPermaLink="false">fixture-ep-1</guid>
+      <pubDate>Mon, 01 Jan 2024 06:00:00 +0000</pubDate>
+      <itunes:duration>3</itunes:duration>
+      <enclosure url="{{BASE}}/audio/podcast-128k-stereo-3s.mp3" length="49000" type="audio/mpeg"/>
+    </item>
+  </channel>
+</rss>

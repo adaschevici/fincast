@@ -1,0 +1,30 @@
+[package]
+name = "fincast-audio"
+description = "Audio probing, transcoding and tagged MP3 writing for fincast"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = ["ffmpeg"]
+# Transcode by running the user's own ffmpeg. fincast never bundles ffmpeg.
+ffmpeg = ["dep:tokio", "dep:serde", "dep:serde_json"]
+
+[dependencies]
+async-trait.workspace = true
+fincast-core.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["process", "io-util"] }
+tracing.workspace = true
+
+[dev-dependencies]
+id3.workspace = true
+symphonia.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,66 @@
+{
+  "_type": "playlist",
+  "id": "https://feeds.example.org/feed.xml",
+  "title": "Fincast Fixture Show",
+  "description": "A tiny feed for offline tests. Newest episode first, like real feeds.",
+  "entries": [
+    {
+      "_type": "url_transparent",
+      "url": "https://feeds.example.org/audio/tone-3s.m4a#__youtubedl_smuggle=%7B%22force_videoid%22%3A+%22fixture-ep-3%22%7D",
+      "title": "Episode 3: Über Wasser – \"Finale\"?",
+      "description": null,
+      "timestamp": 1704261600,
+      "duration": 3,
+      "thumbnail": null,
+      "episode": null,
+      "episode_number": null,
+      "season_number": null,
+      "age_limit": null,
+      "__x_forwarded_for_ip": null
+    },
+    {
+      "_type": "url_transparent",
+      "url": "https://feeds.example.org/audio/speech-64k-mono-3s.mp3#__youtubedl_smuggle=%7B%22force_videoid%22%3A+%22fixture-ep-2%22%7D",
+      "title": "Episode 2: Already small",
+      "description": null,
+      "timestamp": 1704175200,
+      "duration": 3,
+      "thumbnail": null,
+      "episode": null,
+      "episode_number": null,
+      "season_number": null,
+      "age_limit": null,
+      "__x_forwarded_for_ip": null
+    },
+    {
+      "_type": "url_transparent",
+      "url": "https://feeds.example.org/audio/podcast-128k-stereo-3s.mp3#__youtubedl_smuggle=%7B%22force_videoid%22%3A+%22fixture-ep-1%22%7D",
+      "title": "Episode 1: Hello/World",
+      "description": null,
+      "timestamp": 1704088800,
+      "duration": 3,
+      "thumbnail": null,
+      "episode": null,
+      "episode_number": null,
+      "season_number": null,
+      "age_limit": null,
+      "__x_forwarded_for_ip": null
+    }
+  ],
+  "webpage_url": "https://feeds.example.org/feed.xml",
+  "original_url": "https://feeds.example.org/feed.xml",
+  "webpage_url_basename": "feed.xml",
+  "webpage_url_domain": "feeds.example.org",
+  "extractor": "generic",
+  "extractor_key": "Generic",
+  "release_year": null,
+  "playlist_count": 3,
+  "epoch": 1796979152,
+  "__files_to_move": {},
+  "_version": {
+    "version": "2026.12.06",
+    "current_git_head": null,
+    "release_git_head": "7912b5ffb83f2ec6781f7945c295edd493522224",
+    "repository": "yt-dlp/yt-dlp"
+  }
+}

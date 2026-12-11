@@ -1,0 +1,309 @@
+//! Shared setup for commands: tool locations, cookies, the backend router and
+//! URL resolution.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, bail};
+use fincast_core::ordering::ArrangeOptions;
+use fincast_core::{
+    BackendChoice, Collection, CollectionKind, Date, Error, Plan, Result, Router, SourceKind,
+    SourceRef, SpotifyKind, Unsupported, source,
+};
+use fincast_sources::apple::{ITUNES_BASE_URL, ItunesClient};
+use fincast_ytdlp::YtDlp;
+use tempfile::{NamedTempFile, TempDir};
+
+use crate::args::SelectArgs;
+use crate::config::Config;
+
+/// Where the external programs are.
+#[derive(Debug, Clone)]
+pub struct Tools {
+    pub ytdlp: PathBuf,
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+}
+
+impl Tools {
+    /// Environment variable, then config file, then the plain name on PATH.
+    pub fn locate(config: &Config) -> Tools {
+        let pick = |variable: &str, configured: &Option<PathBuf>, default: &str| {
+            std::env::var_os(variable)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| configured.clone())
+                .unwrap_or_else(|| PathBuf::from(default))
+        };
+        Tools {
+            ytdlp: pick(
+                "FINCAST_YTDLP",
+                &config.yt_dlp,
+                fincast_ytdlp::DEFAULT_PROGRAM,
+            ),
+            ffmpeg: pick("FINCAST_FFMPEG", &config.ffmpeg, "ffmpeg"),
+            ffprobe: pick("FINCAST_FFPROBE", &config.ffprobe, "ffprobe"),
+        }
+    }
+}
+
+/// The user's opt-in cookies, as a file yt-dlp can read.
+///
+/// Either `--cookies FILE` / `FINCAST_COOKIES_FILE`, or the cookies.txt
+/// *content* in `FINCAST_COOKIES` (how a GitHub Actions secret arrives). The
+/// content is written to a private temporary file that is deleted on exit and
+/// is never logged.
+pub struct Cookies {
+    path: Option<PathBuf>,
+    _temporary: Option<NamedTempFile>,
+}
+
+impl Cookies {
+    pub fn load(file: Option<PathBuf>) -> anyhow::Result<Cookies> {
+        if let Some(path) = file {
+            if !path.is_file() {
+                bail!("cookies file {} does not exist", path.display());
+            }
+            return Ok(Cookies {
+                path: Some(path),
+                _temporary: None,
+            });
+        }
+        let content = std::env::var("FINCAST_COOKIES").unwrap_or_default();
+        if content.trim().is_empty() {
+            return Ok(Cookies {
+                path: None,
+                _temporary: None,
+            });
+        }
+        // NamedTempFile is created readable by the owner only.
+        let mut temporary = NamedTempFile::with_prefix("fincast-cookies-")
+            .context("could not create a temporary cookies file")?;
+        temporary
+            .write_all(content.as_bytes())
+            .context("could not write the temporary cookies file")?;
+        temporary
+            .flush()
+            .context("could not write the temporary cookies file")?;
+        Ok(Cookies {
+            path: Some(temporary.path().to_owned()),
+            _temporary: Some(temporary),
+        })
+    }
+
+    pub fn path(&self) -> Option<PathBuf> {
+        self.path.clone()
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.path.is_some()
+    }
+}
+
+/// Everything a resolving command needs.
+pub struct Session {
+    pub router: Router,
+    pub tools: Tools,
+    /// Scratch space for downloads and transcodes; removed on exit.
+    pub work: TempDir,
+    itunes: ItunesClient,
+    _cookies: Cookies,
+}
+
+impl Session {
+    pub fn new(config: &Config, select: &SelectArgs) -> anyhow::Result<Session> {
+        let tools = Tools::locate(config);
+        let cookies = Cookies::load(select.cookies.clone())?;
+        if cookies.is_set() {
+            tracing::info!("using the cookies you provided");
+        }
+        let work =
+            TempDir::with_prefix("fincast-").context("could not create a scratch directory")?;
+        let ytdlp = || YtDlp::new(&tools.ytdlp, work.path()).with_cookies(cookies.path());
+        let router = Router::new(select.backend.into())
+            .with_resolver(Box::new(ytdlp()))
+            .with_acquirer(Box::new(ytdlp()));
+        // FINCAST_ITUNES_URL points tests at a local stand-in for Apple's lookup API.
+        let itunes_url =
+            std::env::var("FINCAST_ITUNES_URL").unwrap_or_else(|_| ITUNES_BASE_URL.to_owned());
+        let itunes = ItunesClient::with_base_url(&itunes_url)?;
+        Ok(Session {
+            router,
+            tools,
+            work,
+            itunes,
+            _cookies: cookies,
+        })
+    }
+
+    /// Resolves one URL the user gave into a plan.
+    pub async fn resolve(&self, url: &str) -> Result<Plan> {
+        let source = source::classify(url)?;
+        match &source.kind {
+            SourceRef::Spotify { kind, .. } => Err(spotify_refusal(*kind)),
+            SourceRef::ApplePodcast {
+                show_id,
+                episode_id: None,
+            } => {
+                // yt-dlp has no extractor for whole Apple shows. Use the
+                // publisher's public RSS feed, like a podcast app would.
+                self.require_backend_for_lookup()?;
+                let show = self.itunes.lookup_show(show_id).await?;
+                tracing::info!(show = %show.title, feed = %show.feed_url, "using the show's public RSS feed");
+                let mut plan = self.router.resolve(&show.feed_url).await?;
+                plan.collection = Collection {
+                    id: format!("apple:show:{show_id}"),
+                    title: show.title,
+                    author: show.author,
+                    kind: CollectionKind::Feed,
+                    source: SourceKind::ApplePodcasts,
+                    url: source.url.clone(),
+                };
+                Ok(plan)
+            }
+            _ => self.router.resolve(&source.url).await,
+        }
+    }
+
+    fn require_backend_for_lookup(&self) -> Result<()> {
+        if self.router.choice() == BackendChoice::Native {
+            return Err(Unsupported::NotYet(
+                "the native podcast backend is not finished yet (only the Apple feed lookup is); \
+                 use --backend auto or ytdlp"
+                    .to_owned(),
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+
+fn spotify_refusal(kind: SpotifyKind) -> Error {
+    let message = match kind {
+        SpotifyKind::Show | SpotifyKind::Episode => {
+            "Spotify's audio is DRM-protected, so fincast never downloads from Spotify. Most \
+             podcasts are also published as a public RSS feed: pass the show's Apple Podcasts \
+             link or its RSS feed URL instead (finding that feed automatically from a Spotify \
+             link is planned). Shows that are exclusive to Spotify can't be converted"
+        }
+        SpotifyKind::Other => {
+            "this Spotify link is not a podcast, and Spotify's audio is DRM-protected. fincast \
+             never downloads from Spotify, so it can't be converted"
+        }
+    };
+    Unsupported::Drm(message.to_owned()).into()
+}
+
+/// Today's date in UTC.
+pub fn today() -> Date {
+    Date::from_unix(now_unix())
+}
+
+/// The current Unix time in seconds.
+pub fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Parses `--since`: `YYYY-MM-DD`, or `Nd` for "N days ago".
+pub fn parse_since(text: &str, today: Date) -> Result<Date> {
+    let text = text.trim();
+    if let Some(days) = text
+        .strip_suffix(['d', 'D'])
+        .and_then(|days| days.parse::<u32>().ok())
+    {
+        return Ok(today.minus_days(i64::from(days)));
+    }
+    Date::parse(text).ok_or_else(|| {
+        Error::Invalid(format!(
+            "--since expects a date like 2024-06-30 or a number of days like 7d, not '{text}'"
+        ))
+    })
+}
+
+/// Ordering and filter options from the command line.
+pub fn arrange_options(select: &SelectArgs) -> Result<ArrangeOptions> {
+    let since = select
+        .since
+        .as_deref()
+        .map(|text| parse_since(text, today()))
+        .transpose()?;
+    Ok(ArrangeOptions {
+        order: select.order.map(Into::into),
+        limit: select.limit,
+        since,
+    })
+}
+
+/// URLs from the command line and from `--from-file`.
+pub fn collect_urls(select: &SelectArgs) -> anyhow::Result<Vec<String>> {
+    let mut urls = select.urls.clone();
+    if let Some(file) = &select.from_file {
+        let text = std::fs::read_to_string(file)
+            .with_context(|| format!("could not read {}", file.display()))?;
+        urls.extend(parse_url_file(&text));
+    }
+    if urls.is_empty() {
+        bail!("no URLs given (pass them as arguments or with --from-file FILE)");
+    }
+    Ok(urls)
+}
+
+fn parse_url_file(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|line| {
+            line.split_once('#')
+                .map_or(line, |(before, _)| before)
+                .trim()
+        })
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn since_accepts_dates_and_day_counts() {
+        let today = Date::new(2024, 3, 10).unwrap();
+        assert_eq!(
+            parse_since("2024-01-31", today).unwrap(),
+            Date::new(2024, 1, 31).unwrap()
+        );
+        assert_eq!(
+            parse_since("7d", today).unwrap(),
+            Date::new(2024, 3, 3).unwrap()
+        );
+        assert_eq!(parse_since("0d", today).unwrap(), today);
+        assert_eq!(
+            parse_since(" 30D ", today).unwrap(),
+            Date::new(2024, 2, 9).unwrap()
+        );
+        for bad in ["yesterday", "7", "d", "-3d", "2024-02-30"] {
+            assert!(parse_since(bad, today).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn url_files_skip_comments_and_blank_lines() {
+        let text = "# my feeds\nhttps://a.example/feed.xml\n\n  https://b.example/feed.xml  # daily\n#https://c.example\n";
+        assert_eq!(
+            parse_url_file(text),
+            ["https://a.example/feed.xml", "https://b.example/feed.xml"]
+        );
+    }
+
+    #[test]
+    fn spotify_is_refused_as_protected() {
+        for kind in [SpotifyKind::Show, SpotifyKind::Episode, SpotifyKind::Other] {
+            let error = spotify_refusal(kind);
+            assert!(error.is_drm());
+            assert!(error.to_string().contains("never downloads from Spotify"));
+        }
+    }
+}

@@ -1,0 +1,296 @@
+//! `fincast convert`: the full pipeline, one item at a time, in play order.
+
+use std::path::Path;
+
+use fincast_audio::Ffmpeg;
+use fincast_core::ordering::arrange;
+use fincast_core::pipeline::{DeviceNamer, Id3v23Tagger};
+use fincast_core::{
+    AudioProfile, BackendKind, CollectionKind, DrmStatus, Error, Item, ManifestItem, Namer, Plan,
+    Result, Sink, Tagger, TrackTags, TranscodeRequest, Transcoder, Unsupported, naming,
+};
+
+use crate::args::ConvertArgs;
+use crate::config::Config;
+use crate::context::{Session, arrange_options, collect_urls, now_unix};
+use crate::outcome::Outcome;
+use crate::progress::Progress;
+use crate::sink::{DirSink, open_folder, save_manifest};
+
+/// Settings that apply to every URL of one run.
+struct Job<'a> {
+    session: &'a Session,
+    transcoder: &'a dyn Transcoder,
+    sink: &'a dyn Sink,
+    namer: &'a dyn Namer,
+    tagger: &'a dyn Tagger,
+    output: &'a Path,
+    profile: Option<AudioProfile>,
+    normalize: bool,
+    split_minutes: Option<u32>,
+    collection: Option<&'a str>,
+    force: bool,
+    progress: &'a Progress,
+}
+
+pub async fn run(args: ConvertArgs, config: &Config) -> anyhow::Result<Outcome> {
+    let urls = collect_urls(&args.select)?;
+    let options = arrange_options(&args.select)?;
+    let profile = match (args.profile, &config.profile) {
+        (Some(profile), _) => Some(profile.into()),
+        (None, Some(name)) => Some(name.parse::<AudioProfile>()?),
+        (None, None) => None,
+    };
+    if args.normalize && profile == Some(AudioProfile::Source) {
+        anyhow::bail!(
+            "--normalize re-encodes the audio, which the source profile avoids; pick --profile speech or music"
+        );
+    }
+    let output = args.output.clone().unwrap_or_else(|| config.output_dir());
+    let session = Session::new(config, &args.select)?;
+    let transcoder = Ffmpeg::new(
+        &session.tools.ffmpeg,
+        &session.tools.ffprobe,
+        session.work.path(),
+    );
+    let sink = DirSink::new(&output);
+    let progress = Progress::new();
+    let job = Job {
+        session: &session,
+        transcoder: &transcoder,
+        sink: &sink,
+        namer: &DeviceNamer,
+        tagger: &Id3v23Tagger,
+        output: &output,
+        profile,
+        normalize: args.normalize,
+        split_minutes: args.split,
+        collection: args.collection.as_deref(),
+        force: args.force,
+        progress: &progress,
+    };
+
+    let mut outcome = Outcome::default();
+    let (mut converted, mut already) = (0u32, 0u32);
+    for url in &urls {
+        progress.status(format!("resolving {url}"));
+        let mut plan = match session.resolve(url).await {
+            Ok(plan) => plan,
+            Err(error) => {
+                progress.line(format!("FAILED  {url}: {error}"));
+                outcome.fail(url.clone(), error);
+                continue;
+            }
+        };
+        for warning in arrange(&mut plan, &options) {
+            progress.line(format!("warning: {warning}"));
+        }
+        match job.convert_plan(plan, &mut outcome).await {
+            Ok((new, skipped)) => {
+                converted += new;
+                already += skipped;
+            }
+            Err(error) => {
+                progress.line(format!("FAILED  {url}: {error}"));
+                outcome.fail(url.clone(), error);
+            }
+        }
+    }
+    progress.finish();
+
+    let failed = outcome.failures.len();
+    println!(
+        "Converted {converted}, already there {already}, failed {failed}. Output: {}",
+        output.display()
+    );
+    if failed > 0 {
+        println!("Failures:");
+        for (what, error) in &outcome.failures {
+            println!("  {what}: {error}");
+        }
+    }
+    Ok(outcome)
+}
+
+impl Job<'_> {
+    /// Converts every new item of one plan. Returns (converted, already there).
+    async fn convert_plan(&self, mut plan: Plan, outcome: &mut Outcome) -> Result<(u32, u32)> {
+        if let Some(name) = self.collection {
+            plan.collection.id = format!("custom:{}", name.trim().to_lowercase());
+            plan.collection.title = name.trim().to_owned();
+            plan.collection.author = None;
+        }
+        let profile = self
+            .profile
+            .unwrap_or_else(|| AudioProfile::default_for(plan.collection.source));
+        let request = TranscodeRequest {
+            profile,
+            normalize: self.normalize,
+            split_minutes: self.split_minutes,
+        };
+
+        let (folder, mut manifest) = open_folder(self.output, &plan.collection, self.namer)?;
+        let folder_path = self.output.join(&folder);
+        let pending: Vec<&Item> = plan
+            .items
+            .iter()
+            .filter(|item| self.force || !manifest.contains(&item.id))
+            .collect();
+        let already = (plan.items.len() - pending.len()) as u32;
+        outcome.succeeded += already;
+
+        let brand_new = pending
+            .iter()
+            .filter(|item| !manifest.contains(&item.id))
+            .count() as u32;
+        let total = manifest.last_index() + brand_new;
+        let width = naming::index_width(total);
+        self.progress.line(format!(
+            "{folder}: {} to convert, {already} already there (profile {profile})",
+            pending.len()
+        ));
+        if plan.items.is_empty() {
+            self.progress
+                .line("  nothing to convert: the source lists no items".to_owned());
+        }
+
+        let newest_before = manifest.newest_published();
+        let mut warned_out_of_order = false;
+        let mut converted = 0;
+        for (position, item) in pending.iter().enumerate() {
+            let label = format!("[{}/{}]", position + 1, pending.len());
+            let is_feed = plan.collection.kind == CollectionKind::Feed;
+            let older_than_existing = matches!((newest_before, item.published), (Some(newest), Some(published)) if published < newest);
+            if is_feed
+                && older_than_existing
+                && !manifest.contains(&item.id)
+                && !warned_out_of_order
+            {
+                warned_out_of_order = true;
+                self.progress.line(
+                    "  warning: adding items older than ones already in this folder; they are numbered \
+                     after them. Convert into a fresh output folder for strict order"
+                        .to_owned(),
+                );
+            }
+            let previous = manifest
+                .items
+                .iter()
+                .find(|existing| existing.id == item.id)
+                .cloned();
+            let index = previous
+                .as_ref()
+                .map_or_else(|| manifest.last_index() + 1, |existing| existing.index);
+
+            self.progress.status(format!("{label} {}", item.title));
+            match self
+                .convert_item(item, &plan, &folder, index, width, total, &request)
+                .await
+            {
+                Ok((files, backend)) => {
+                    if let Some(previous) = previous {
+                        // --force: drop files from the earlier run that were not overwritten.
+                        for stale in previous.files.iter().filter(|file| !files.contains(file)) {
+                            let _ = std::fs::remove_file(folder_path.join(stale));
+                        }
+                    }
+                    for file in &files {
+                        self.progress
+                            .line(format!("  {label} ok      {file}  ({backend})"));
+                    }
+                    manifest.record(ManifestItem {
+                        id: item.id.clone(),
+                        index,
+                        title: item.title.clone(),
+                        files,
+                        published: item.published,
+                        source_url: Some(item.source_url().to_owned()),
+                        backend,
+                        converted_at: Some(now_unix()),
+                    });
+                    // Save after every item so an interrupted run resumes where it stopped.
+                    save_manifest(&folder_path, &manifest)?;
+                    converted += 1;
+                    outcome.succeeded += 1;
+                }
+                Err(error) => {
+                    self.progress
+                        .line(format!("  {label} FAILED  {}: {error}", item.title));
+                    outcome.fail(item.title.clone(), error);
+                }
+            }
+            self.clear_scratch();
+        }
+        Ok((converted, already))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn convert_item(
+        &self,
+        item: &Item,
+        plan: &Plan,
+        folder: &str,
+        index: u32,
+        width: usize,
+        total: u32,
+        request: &TranscodeRequest,
+    ) -> Result<(Vec<String>, BackendKind)> {
+        if item.drm == DrmStatus::Protected {
+            return Err(Unsupported::Drm(
+                "this item is DRM-protected. fincast never circumvents DRM, so it can't be converted".to_owned(),
+            )
+            .into());
+        }
+        let (media, backend) = self.session.router.acquire(item).await?;
+        let parts = self.transcoder.transcode(&media, request).await?;
+        let part_total = parts.len() as u32;
+        let collection = &plan.collection;
+        let artist = item
+            .author
+            .clone()
+            .or_else(|| collection.author.clone())
+            .unwrap_or_else(|| collection.title.clone());
+
+        let mut files = Vec::with_capacity(parts.len());
+        for (number, part) in (1u32..).zip(&parts) {
+            let part_of = (part_total > 1).then_some((number, part_total));
+            let title = match part_of {
+                Some((number, total)) => format!("{} (part {number} of {total})", item.title),
+                None => item.title.clone(),
+            };
+            let tags = TrackTags {
+                title,
+                artist: Some(artist.clone()),
+                album: Some(collection.title.clone()),
+                track: Some(index),
+                total_tracks: Some(total.max(index)),
+                date: item.published_date(),
+                source_url: Some(item.source_url().to_owned()),
+                cover: None,
+            };
+            let file = self.namer.file(index, width, &item.title, part_of);
+            let tag = self.tagger.encode(&tags)?;
+            self.sink.store(folder, &file, &tag, part).await?;
+            files.push(file);
+        }
+        if files.is_empty() {
+            return Err(Error::Tool("the transcoder produced no audio".to_owned()));
+        }
+        Ok((files, backend))
+    }
+
+    /// Removes downloads and intermediate files of the item just handled.
+    fn clear_scratch(&self) {
+        let Ok(entries) = std::fs::read_dir(self.session.work.path()) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let _ = if path.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+        }
+    }
+}

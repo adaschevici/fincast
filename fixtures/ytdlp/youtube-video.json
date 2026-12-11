@@ -1,0 +1,65 @@
+{
+  "id": "fixtureVid1",
+  "title": "Why Swimmers Count Strokes: A Short Talk",
+  "formats": [
+    {
+      "format_id": "140",
+      "ext": "m4a",
+      "acodec": "mp4a.40.2",
+      "vcodec": "none",
+      "abr": 129.5,
+      "url": "https://media.example.invalid/140",
+      "protocol": "https",
+      "has_drm": false
+    },
+    {
+      "format_id": "251",
+      "ext": "webm",
+      "acodec": "opus",
+      "vcodec": "none",
+      "abr": 134.2,
+      "url": "https://media.example.invalid/251",
+      "protocol": "https",
+      "has_drm": false
+    }
+  ],
+  "thumbnail": "https://i.ytimg.com/vi/fixtureVid1/maxresdefault.jpg",
+  "description": "A short talk.\n\nChapters below.",
+  "channel_id": "UCfixturechannel000000aa",
+  "channel_url": "https://www.youtube.com/channel/UCfixturechannel000000aa",
+  "duration": 912,
+  "view_count": 123456,
+  "age_limit": 0,
+  "webpage_url": "https://www.youtube.com/watch?v=fixtureVid1",
+  "categories": [
+    "Education"
+  ],
+  "tags": [],
+  "live_status": "not_live",
+  "timestamp": 1717236000,
+  "channel": "Fixture Talks",
+  "uploader": "Fixture Talks",
+  "uploader_id": "@fixturetalks",
+  "upload_date": "20240601",
+  "availability": "public",
+  "original_url": "https://www.youtube.com/watch?v=fixtureVid1",
+  "webpage_url_basename": "watch",
+  "webpage_url_domain": "youtube.com",
+  "extractor": "youtube",
+  "extractor_key": "Youtube",
+  "playlist": null,
+  "playlist_index": null,
+  "display_id": "fixtureVid1",
+  "fulltitle": "Why Swimmers Count Strokes: A Short Talk",
+  "duration_string": "15:12",
+  "is_live": false,
+  "was_live": false,
+  "epoch": 1796979152,
+  "_type": "video",
+  "_version": {
+    "version": "2026.12.06",
+    "current_git_head": null,
+    "release_git_head": "7912b5ffb83f2ec6781f7945c295edd493522224",
+    "repository": "yt-dlp/yt-dlp"
+  }
+}

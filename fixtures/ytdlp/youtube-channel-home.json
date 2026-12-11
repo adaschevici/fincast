@@ -1,0 +1,50 @@
+{
+  "id": "UCfixturechannel000000aa",
+  "title": "Fixture Talks",
+  "availability": "public",
+  "channel_follower_count": null,
+  "description": "",
+  "tags": [],
+  "thumbnails": [],
+  "modified_date": "20261101",
+  "view_count": 4321,
+  "playlist_count": 4,
+  "channel": "Fixture Curator",
+  "channel_id": "UCfixturecurator0000000aa",
+  "uploader_id": "@fixturecurator",
+  "uploader": "Fixture Curator",
+  "channel_url": "https://www.youtube.com/channel/UCfixturecurator0000000aa",
+  "uploader_url": "https://www.youtube.com/@fixturecurator",
+  "_type": "playlist",
+  "entries": [
+    {
+      "_type": "url",
+      "ie_key": "YoutubeTab",
+      "id": null,
+      "url": "https://www.youtube.com/@fixturetalks/videos",
+      "title": "Fixture Talks - Videos"
+    },
+    {
+      "_type": "url",
+      "ie_key": "YoutubeTab",
+      "id": null,
+      "url": "https://www.youtube.com/@fixturetalks/shorts",
+      "title": "Fixture Talks - Shorts"
+    }
+  ],
+  "extractor_key": "YoutubeTab",
+  "extractor": "youtube:tab",
+  "webpage_url": "https://www.youtube.com/playlist?list=PLfixture0000000000000000000000001",
+  "original_url": "https://www.youtube.com/playlist?list=PLfixture0000000000000000000000001",
+  "webpage_url_basename": "playlist",
+  "webpage_url_domain": "youtube.com",
+  "release_year": null,
+  "epoch": 1796979152,
+  "__files_to_move": {},
+  "_version": {
+    "version": "2026.12.06",
+    "current_git_head": null,
+    "release_git_head": "7912b5ffb83f2ec6781f7945c295edd493522224",
+    "repository": "yt-dlp/yt-dlp"
+  }
+}

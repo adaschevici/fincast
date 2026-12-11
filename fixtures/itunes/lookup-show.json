@@ -1,0 +1,5 @@
+{
+ "resultCount":1,
+ "results": [
+{"wrapperType":"track", "kind":"podcast", "collectionId":1200361736, "trackId":1200361736, "artistName":"Fixture Publisher", "collectionName":"Fixture Publisher Daily", "trackName":"Fixture Publisher Daily", "collectionViewUrl":"https://podcasts.apple.com/us/podcast/fixture-publisher-daily/id1200361736?uo=4", "feedUrl":"https://feeds.example.org/daily.xml", "trackViewUrl":"https://podcasts.apple.com/us/podcast/fixture-publisher-daily/id1200361736?uo=4", "collectionPrice":0.00, "trackPrice":0.00, "releaseDate":"2024-06-04T10:00:00Z", "collectionExplicitness":"notExplicit", "trackExplicitness":"cleanExplicit", "trackCount":2000, "country":"USA", "currency":"USD", "primaryGenreName":"Daily News", "contentAdvisoryRating":"Clean", "genreIds":["1526", "26", "1489"], "genres":["Daily News", "Podcasts", "News"]}]
+}
