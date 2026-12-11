@@ -1,0 +1,8 @@
+/target
+/out
+*.mp3.part
+.DS_Store
+# never commit cookies or tokens
+cookies*.txt
+*.cookies
+.env
