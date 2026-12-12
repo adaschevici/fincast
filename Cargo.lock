@@ -410,7 +410,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fincast-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "fincast-core",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "fincast-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -449,7 +449,7 @@ dependencies = [
 
 [[package]]
 name = "fincast-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "deunicode",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "fincast-sources"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fincast-core",
  "reqwest",
@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "fincast-ytdlp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "fincast-core",

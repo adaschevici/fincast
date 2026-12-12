@@ -1468,18 +1468,18 @@ fn login_saves_nothing_when_the_window_is_not_logged_in() {
         "the temporary profile is deleted"
     );
 
-    // YouTube's own page is opened: it forwards to Google's sign-in itself.
-    assert_eq!(sandbox.opened_page(), "https://www.youtube.com/account");
+    // YouTube's home page is opened; its own "Sign in" button does the rest.
+    assert_eq!(sandbox.opened_page(), "https://www.youtube.com/");
 
     // Cancelling works the same way, and another start page can be chosen.
     let output = sandbox.login_with(
         &[(".youtube.com", "SAPISID", "x")],
         "q\n",
-        &["--start-url", "https://www.youtube.com/"],
+        &["--start-url", "https://www.youtube.com/account"],
     );
     assert_exit(&output, 1);
     assert!(!sandbox.login_file().exists());
-    assert_eq!(sandbox.opened_page(), "https://www.youtube.com/");
+    assert_eq!(sandbox.opened_page(), "https://www.youtube.com/account");
 }
 
 /// The Chromium route against a real browser: `cargo test -- --ignored real_chrome`.

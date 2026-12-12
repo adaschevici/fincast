@@ -175,12 +175,13 @@ mod unix {
             };
         }
         match site {
-            // A YouTube page that needs an account: logged out, YouTube itself
-            // forwards to Google's sign-in with the parameters it wants, and
-            // back afterwards. fincast does not build Google's sign-in link
-            // itself; a hand-built one was rejected (wrong forwarding parameter).
+            // YouTube's home page, where the user presses YouTube's own
+            // "Sign in" button. fincast neither builds Google's sign-in link nor
+            // relies on a redirect to it: a hand-built link was rejected by
+            // YouTube ("Invalid url forwarding parameter"), and the button is the
+            // one route that is right by construction.
             Site::Youtube => Spec {
-                login_url: "https://www.youtube.com/account".to_owned(),
+                login_url: "https://www.youtube.com/".to_owned(),
                 // Not google.com: the saved login cannot reach the rest of the Google account.
                 cookie_domains: owned(&["youtube.com"]),
                 markers: owned(&[
@@ -307,11 +308,16 @@ mod unix {
              are not touched.",
             browser.name
         );
-        println!("1. Log in to {} in the window that opens.", site.label());
+        println!("It opens {}", spec.login_url);
+        if site == Site::Youtube {
+            println!(
+                "1. In the window that opens, press \"Sign in\" (top right; accept or reject the \
+                 cookie notice first if one appears) and log in."
+            );
+        } else {
+            println!("1. Log in to {} in the window that opens.", site.label());
+        }
         println!("2. Come back here and press Enter. fincast then closes that window.");
-        println!(
-            "   (If the window shows the site but no login form, use its own \"Sign in\" button.)"
-        );
 
         let extra_args: Vec<String> = std::env::var("FINCAST_LOGIN_BROWSER_ARGS")
             .unwrap_or_default()

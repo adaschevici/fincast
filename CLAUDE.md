@@ -371,9 +371,10 @@ Phases 0 and 1 are implemented (first version, December 2026). Decisions taken a
   - A saved login is passed to yt-dlp only for links to that site's hosts
     (`YtDlp::with_site_cookies`); explicit `--cookies` wins; `--no-login` skips logins. Making
     the login is the user's opt-in.
-  - Never hand-build a site's sign-in link: open a page of the site that redirects to its own
-    login (YouTube: `https://www.youtube.com/account`). A hand-built Google `ServiceLogin` link
-    failed with a wrong forwarding parameter. `--start-url` overrides the page.
+  - Never hand-build a site's sign-in link. For YouTube open the home page and let the user
+    press YouTube's own "Sign in" button: a hand-built Google `ServiceLogin` link made YouTube
+    answer "Invalid url forwarding parameter" (December 2026). `--start-url` overrides
+    the page, and `fincast login` prints the page it opens.
   - Not verified with real accounts yet (sandbox cannot reach the sites): see the checklist in
     `docs/login.md`. Unix only for now.
 - **yt-dlp needs a JavaScript runtime for YouTube.** fincast relies on yt-dlp finding Deno on
@@ -393,3 +394,7 @@ Phases 0 and 1 are implemented (first version, December 2026). Decisions taken a
 - When unsure about device behaviour (ordering, tag support), say so and add an item to
   `docs/device-notes.md` for the user to verify on real hardware.
 - Update this file when an architectural decision changes.
+- Every archive handed to the user gets a new version: bump `version` in the workspace
+  `Cargo.toml` and name the file `fincast-<version>-source.tar.gz`. Same-named downloads get
+  renamed by the browser ("file (1).tar.gz") and the old one is unpacked by mistake;
+  `fincast --version` is how the user checks which build runs.
