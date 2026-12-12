@@ -14,7 +14,10 @@ kept for fincast.
 fincast login youtube        # or: fincast login linkedin
 ```
 
-1. A browser window opens on a new, empty profile, at the site's own login page.
+1. A browser window opens on a new, empty profile, at a page of the site that
+   asks you to log in. (For YouTube that is your account page, which forwards
+   to Google's sign-in by itself. If you see the site without a login form,
+   use its own "Sign in" button.)
 2. You log in there as you normally would.
 3. You go back to the terminal and press Enter.
 4. fincast saves the cookies of that site, closes the window and deletes the
@@ -81,6 +84,9 @@ to, and fincast does not disguise itself to get around that.
   and a stand-in Firefox against a local test page, because the development
   sandbox cannot reach YouTube or LinkedIn. Please report what happens on the
   first real login (see the checklist below).
+- **If the page that opens is wrong** (sites move their login pages), pass
+  another one: `fincast login youtube --start-url https://www.youtube.com/`
+  and use the site's "Sign in" button.
 - **If a site refuses the login in that window**, fincast does not work around
   it. The manual route still works: log in in a private window of your browser,
   export that site's cookies as `cookies.txt`, close the window, and pass
@@ -99,8 +105,10 @@ to, and fincast does not disguise itself to get around that.
 
 ## To verify with a real account
 
-- [ ] `fincast login youtube` with Firefox: the Google sign-in works in the
-      new window and ends on a plain text page (`robots.txt`).
+- [ ] `fincast login youtube` with Firefox: the new window goes to Google's
+      sign-in and back to YouTube. (The first attempt, with a hand-built
+      Google link, failed with a wrong forwarding parameter on 2026-12-12 and
+      was replaced by YouTube's own redirect.)
 - [ ] Pressing Enter saves a login, and the window closes by itself.
 - [ ] `fincast convert` of a video that needs sign-in works with it.
 - [ ] The same with `--browser chrome`, if you use one.

@@ -371,6 +371,9 @@ Phases 0 and 1 are implemented (first version, December 2026). Decisions taken a
   - A saved login is passed to yt-dlp only for links to that site's hosts
     (`YtDlp::with_site_cookies`); explicit `--cookies` wins; `--no-login` skips logins. Making
     the login is the user's opt-in.
+  - Never hand-build a site's sign-in link: open a page of the site that redirects to its own
+    login (YouTube: `https://www.youtube.com/account`). A hand-built Google `ServiceLogin` link
+    failed with a wrong forwarding parameter. `--start-url` overrides the page.
   - Not verified with real accounts yet (sandbox cannot reach the sites): see the checklist in
     `docs/login.md`. Unix only for now.
 - **yt-dlp needs a JavaScript runtime for YouTube.** fincast relies on yt-dlp finding Deno on

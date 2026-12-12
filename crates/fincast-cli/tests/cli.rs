@@ -1240,14 +1240,18 @@ fn doctor_and_update_work_in_container_mode() {
 /// the profile it was started on, then runs until it is asked to quit.
 const FAKE_FIREFOX: &str = r#"#!/bin/sh
 profile=""
+page=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile) shift; profile=$1 ;;
+    -*) ;;
+    *) page=$1 ;;
   esac
   shift
 done
 [ -f "$profile/user.js" ] || exit 9
 printf '%s\n' "$profile" > "$FAKE_FIREFOX_PROFILE_LOG"
+printf '%s\n' "$page" > "$FAKE_FIREFOX_PROFILE_LOG.page"
 cp "$FAKE_FIREFOX_DB" "$profile/cookies.sqlite"
 trap 'exit 0' TERM
 while :; do sleep 1; done
@@ -1277,6 +1281,18 @@ fn firefox_database(path: &Path, rows: &[(&str, &str, &str)]) {
 impl Sandbox {
     /// `fincast login youtube` with the stand-in Firefox and `answer` typed on the terminal.
     fn login(&self, rows: &[(&str, &str, &str)], answer: &str) -> Output {
+        self.login_with(rows, answer, &[])
+    }
+
+    /// The page the stand-in browser was asked to open.
+    fn opened_page(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("profile.log.page"))
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+
+    fn login_with(&self, rows: &[(&str, &str, &str)], answer: &str, extra: &[&str]) -> Output {
         use std::io::Write;
         let firefox = self.dir.path().join("firefox");
         std::fs::write(&firefox, FAKE_FIREFOX).unwrap();
@@ -1288,6 +1304,7 @@ impl Sandbox {
             .command("youtube-playlist.json")
             .args(["login", "youtube", "--browser"])
             .arg(&firefox)
+            .args(extra)
             .env("FAKE_FIREFOX_DB", &database)
             .env(
                 "FAKE_FIREFOX_PROFILE_LOG",
@@ -1451,10 +1468,18 @@ fn login_saves_nothing_when_the_window_is_not_logged_in() {
         "the temporary profile is deleted"
     );
 
-    // Cancelling works the same way.
-    let output = sandbox.login(&[(".youtube.com", "SAPISID", "x")], "q\n");
+    // YouTube's own page is opened: it forwards to Google's sign-in itself.
+    assert_eq!(sandbox.opened_page(), "https://www.youtube.com/account");
+
+    // Cancelling works the same way, and another start page can be chosen.
+    let output = sandbox.login_with(
+        &[(".youtube.com", "SAPISID", "x")],
+        "q\n",
+        &["--start-url", "https://www.youtube.com/"],
+    );
     assert_exit(&output, 1);
     assert!(!sandbox.login_file().exists());
+    assert_eq!(sandbox.opened_page(), "https://www.youtube.com/");
 }
 
 /// The Chromium route against a real browser: `cargo test -- --ignored real_chrome`.

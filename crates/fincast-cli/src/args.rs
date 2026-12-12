@@ -167,6 +167,11 @@ pub struct LoginArgs {
     /// else the first of those that is installed).
     #[arg(long, value_name = "NAME|PATH")]
     pub browser: Option<String>,
+
+    /// Open this page instead of the site's usual login page (for when a
+    /// site has moved it). Only the site's own cookies are kept either way.
+    #[arg(long, value_name = "URL")]
+    pub start_url: Option<String>,
 }
 
 #[derive(Debug, Args)]

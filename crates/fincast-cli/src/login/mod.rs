@@ -108,7 +108,7 @@ pub fn logout(args: &LogoutArgs) -> anyhow::Result<Outcome> {
 #[cfg(not(unix))]
 pub fn run(args: &LoginArgs, config: &Config) -> anyhow::Result<Outcome> {
     // Nothing to choose here yet; the settings are read on other systems.
-    let _ = (args.site, &args.browser, &config.browser);
+    let _ = (args.site, &args.browser, &args.start_url, &config.browser);
     anyhow::bail!(
         "`fincast login` is not available on Windows yet. Log in to the site in a private browser \
          window, export its cookies as cookies.txt, close the window and pass --cookies FILE."
@@ -157,7 +157,15 @@ mod unix {
         words.iter().map(|word| (*word).to_owned()).collect()
     }
 
-    fn spec_for(site: Site) -> Spec {
+    fn spec_for(site: Site, start_url: Option<&str>) -> Spec {
+        let mut spec = default_spec(site);
+        if let Some(url) = start_url {
+            spec.login_url = url.to_owned();
+        }
+        spec
+    }
+
+    fn default_spec(site: Site) -> Spec {
         // Test hook: a local page stands in for the site's login.
         if let Ok(url) = std::env::var("FINCAST_LOGIN_TEST_URL") {
             return Spec {
@@ -167,17 +175,20 @@ mod unix {
             };
         }
         match site {
-            // YouTube's own sign-in link. It ends on robots.txt, a plain text
-            // page: yt-dlp's documentation recommends leaving the session on a
-            // page without scripts, so that YouTube does not replace its cookies.
+            // A YouTube page that needs an account: logged out, YouTube itself
+            // forwards to Google's sign-in with the parameters it wants, and
+            // back afterwards. fincast does not build Google's sign-in link
+            // itself; a hand-built one was rejected (wrong forwarding parameter).
             Site::Youtube => Spec {
-                login_url: "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true\
-                            &continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue\
-                            %26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fwww.youtube.com%252Frobots.txt"
-                    .to_owned(),
+                login_url: "https://www.youtube.com/account".to_owned(),
                 // Not google.com: the saved login cannot reach the rest of the Google account.
                 cookie_domains: owned(&["youtube.com"]),
-                markers: owned(&["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID", "LOGIN_INFO"]),
+                markers: owned(&[
+                    "SAPISID",
+                    "__Secure-3PAPISID",
+                    "__Secure-1PAPISID",
+                    "LOGIN_INFO",
+                ]),
             },
             Site::Linkedin => Spec {
                 login_url: "https://www.linkedin.com/login".to_owned(),
@@ -271,7 +282,7 @@ mod unix {
 
     pub fn run(args: &LoginArgs, config: &Config) -> anyhow::Result<Outcome> {
         let site = args.site;
-        let spec = spec_for(site);
+        let spec = spec_for(site, args.start_url.as_deref());
         let Some(file) = file_for(site) else {
             bail!("there is no configuration directory on this system to keep the login in");
         };
@@ -298,11 +309,9 @@ mod unix {
         );
         println!("1. Log in to {} in the window that opens.", site.label());
         println!("2. Come back here and press Enter. fincast then closes that window.");
-        if site == Site::Youtube {
-            println!(
-                "   (After logging in, YouTube shows a page of plain text. That is expected.)"
-            );
-        }
+        println!(
+            "   (If the window shows the site but no login form, use its own \"Sign in\" button.)"
+        );
 
         let extra_args: Vec<String> = std::env::var("FINCAST_LOGIN_BROWSER_ARGS")
             .unwrap_or_default()
