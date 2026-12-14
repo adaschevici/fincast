@@ -415,6 +415,42 @@ fn single_video_and_linkedin_post_are_filed_under_channel_and_author() {
 }
 
 #[test]
+fn linkedin_event_links_are_read_from_their_comments_page() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    // The address the browser shows; yt-dlp can only read the /comments/ page.
+    let output = sandbox.convert(
+        "linkedin-event.json",
+        "https://www.linkedin.com/events/7000000000000000001/",
+        &["--collection", "Design Talks"],
+    );
+    assert_exit(&output, 0);
+    let log = std::fs::read_to_string(sandbox.log()).unwrap();
+    let resolves: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("--dump-single-json"))
+        .collect();
+    assert_eq!(resolves.len(), 1, "{log}");
+    assert!(
+        resolves[0].ends_with("https://www.linkedin.com/events/7000000000000000001/comments/"),
+        "{log}"
+    );
+    assert!(
+        text(&output.stderr).contains("profile speech"),
+        "LinkedIn defaults to speech"
+    );
+    assert_eq!(
+        files_in(&sandbox.out().join("01 Design Talks")),
+        [
+            ".fincast.json",
+            "001 - Fixture Talks Live Opening Session Part 1 of 4.mp3"
+        ]
+    );
+}
+
+#[test]
 fn collection_option_gathers_everything_in_one_folder() {
     if !ffmpeg_ready() {
         return;

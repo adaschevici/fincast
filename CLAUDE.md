@@ -193,7 +193,10 @@ We standardize on MP3 for maximum compatibility and predictable size.
 ### LinkedIn video
 - Phase 1: yt-dlp's LinkedIn extractors: posts, and event replays (`linkedin.com/events/<id>`,
   which need the `li_at` cookie, so `fincast login linkedin` first). Premium replays only work
-  with an account that has Premium; that is normal access, not a bypass.
+  with an account that has Premium; that is normal access, not a bypass. `source::classify`
+  rewrites every event link to `https://www.linkedin.com/events/<id>/comments/`: the event's
+  front page has no player data and yt-dlp fails on it with "Unable to extract video player
+  data" (seen on a Premium replay, December 2026; the `/comments/` form then worked).
 - Native phase: for **public** posts, parse the post page for the video source (progressive MP4
   or HLS manifest), download, extract the AAC audio track, transcode. Many posts need login;
   support opt-in user cookies (`--cookies <file>`), never credentials.

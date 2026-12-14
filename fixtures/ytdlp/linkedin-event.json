@@ -1,0 +1,42 @@
+{
+  "id": "7000000000000000001",
+  "formats": [
+    {
+      "format_id": "0",
+      "url": "https://dms.example.invalid/playlist/vid/dynamic/abc/progressive-720p",
+      "ext": "mp4",
+      "width": 1280,
+      "height": 720,
+      "tbr": 1200.0,
+      "protocol": "https"
+    }
+  ],
+  "subtitles": {},
+  "live_status": "was_live",
+  "title": "Fixture Talks Live: Opening Session | Part 1 of 4",
+  "description": "The first of four invented sessions.",
+  "timestamp": 1790000000,
+  "upload_date": "20260921",
+  "release_timestamp": 1790003600,
+  "release_date": "20260921",
+  "duration": 1800,
+  "webpage_url": "https://www.linkedin.com/events/7000000000000000001/comments/",
+  "original_url": "https://www.linkedin.com/events/7000000000000000001/comments/",
+  "webpage_url_basename": "comments",
+  "webpage_url_domain": "linkedin.com",
+  "extractor": "linkedin:events",
+  "extractor_key": "LinkedInEvents",
+  "playlist": null,
+  "playlist_index": null,
+  "display_id": "7000000000000000001",
+  "fulltitle": "Fixture Talks Live: Opening Session | Part 1 of 4",
+  "was_live": true,
+  "epoch": 1796979152,
+  "_type": "video",
+  "_version": {
+    "version": "2026.12.12",
+    "current_git_head": null,
+    "release_git_head": null,
+    "repository": "yt-dlp/yt-dlp"
+  }
+}

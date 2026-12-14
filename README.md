@@ -124,7 +124,7 @@ fincast logout youtube       # remove it again
 | YouTube playlist (`/playlist?list=`) | The playlist, in playlist order. |
 | YouTube channel (`/@name`) | The channel's uploads, oldest first. |
 | LinkedIn post with a video | The video's audio, filed under the author. |
-| LinkedIn event replay (`linkedin.com/events/…`) | The replay's audio. Needs `fincast login linkedin` first; a Premium replay needs an account with Premium. Use `--collection NAME` to pick the folder. |
+| LinkedIn event replay (`linkedin.com/events/…`) | The replay's audio. Needs `fincast login linkedin` first; a Premium replay needs an account with Premium. Any address of the event works (fincast reads its `/comments/` page, the one that carries the video). Use `--collection NAME` to pick the folder, otherwise it is "LinkedIn". |
 | Spotify | **Refused.** Spotify's audio is DRM-protected. Use the show's Apple Podcasts link or RSS feed instead. |
 
 ### `convert` options

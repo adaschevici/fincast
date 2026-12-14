@@ -142,16 +142,35 @@ pub fn classify(input: &str) -> Result<Source> {
         "youtube.com" | "m.youtube.com" | "music.youtube.com" | "youtube-nocookie.com" => {
             Some(youtube(&url, &host))
         }
-        _ if host == "linkedin.com" || host.ends_with(".linkedin.com") => Some(Source {
-            url: url.to_string(),
-            kind: SourceRef::LinkedIn,
-        }),
+        _ if host == "linkedin.com" || host.ends_with(".linkedin.com") => Some(linkedin(&url)),
         _ => None,
     };
     Ok(source.unwrap_or(Source {
         url: url.to_string(),
         kind: SourceRef::Other,
     }))
+}
+
+/// LinkedIn links. An event is rewritten to its `/comments/` page: that is
+/// the page that carries the replay's player data (the event's front page,
+/// which the browser shows, does not), and the only form yt-dlp can read.
+fn linkedin(url: &Url) -> Source {
+    let mut parts = url.path_segments().into_iter().flatten();
+    let event = match (parts.next(), parts.next()) {
+        (Some("events"), Some(id))
+            if !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') =>
+        {
+            Some(format!("https://www.linkedin.com/events/{id}/comments/"))
+        }
+        _ => None,
+    };
+    Source {
+        url: event.unwrap_or_else(|| url.to_string()),
+        kind: SourceRef::LinkedIn,
+    }
 }
 
 fn all_digits(text: &str) -> bool {
@@ -437,6 +456,34 @@ mod tests {
                 "https://de.linkedin.com/video/event/urn:li:ugcPost:1/",
                 SourceRef::LinkedIn,
                 None,
+            ),
+            // An event always becomes its /comments/ page.
+            (
+                "https://www.linkedin.com/events/7100000000000000001/",
+                SourceRef::LinkedIn,
+                Some("https://www.linkedin.com/events/7100000000000000001/comments/"),
+            ),
+            (
+                "https://www.linkedin.com/events/7100000000000000001",
+                SourceRef::LinkedIn,
+                Some("https://www.linkedin.com/events/7100000000000000001/comments/"),
+            ),
+            (
+                "linkedin.com/events/7100000000000000001/about/?utm_source=share",
+                SourceRef::LinkedIn,
+                Some("https://www.linkedin.com/events/7100000000000000001/comments/"),
+            ),
+            (
+                "https://uk.linkedin.com/events/27-02energyfreedom7295762520814874625/theater/",
+                SourceRef::LinkedIn,
+                Some(
+                    "https://www.linkedin.com/events/27-02energyfreedom7295762520814874625/comments/",
+                ),
+            ),
+            (
+                "https://www.linkedin.com/events/",
+                SourceRef::LinkedIn,
+                Some("https://www.linkedin.com/events/"),
             ),
             ("https://feeds.example.org/show.xml", SourceRef::Other, None),
             ("https://notlinkedin.com/x", SourceRef::Other, None),
