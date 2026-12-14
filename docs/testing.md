@@ -19,7 +19,7 @@ from your own machine out of `fixtures/`. Each check ends in `PASS`, `FAIL` or
 | 2. Tools image | The image with yt-dlp, ffmpeg and Deno builds on your machine, and all four programs answer from inside it. |
 | 3. Tool update | `fincast update-ytdlp` rebuilds the image with the newest yt-dlp and reports its version. |
 | 4. Test podcast | yt-dlp (in the container) downloads three episodes and ffmpeg (in the container, without network) encodes them; the files are named and numbered oldest first; the first one really is MP3, 64 kbps, mono, 44.1 kHz with tags; a second run converts nothing; and a **video** file comes out as an MP3 with no picture left. |
-| 5. Copy in play order | `fincast sync` copies the folder one file at a time (into a folder, not onto the headphones). |
+| 5. Copy in play order | `fincast sync` copies the folder one file at a time (into a folder, not onto the headphones), and `fincast list` then reports the two as equal. |
 
 Options:
 

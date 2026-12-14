@@ -6,16 +6,26 @@ items off (and correct them) as you verify.
 
 ## To verify on the device
 
-- [ ] **Play order follows copy order.** Run `fincast sync` onto an empty
-      device and check that files play `001`, `002`, `003`… and folders play
-      `01`, `02`… If they do not, try [`fatsort`](https://fatsort.sourceforge.io/)
-      on the drive and note here what worked.
+- [ ] **Play order follows `fincast sync`'s order.** Run `fincast sync` onto an
+      empty device and check that files play `001`, `002`, `003`… and folders
+      play `01`, `02`… `sync` both writes in that order and stamps each file
+      with a later time, so this should hold whichever of the two the device
+      goes by.
+- [ ] **Which of the two it goes by.** To find out: on the device, with two
+      files in a folder, run `touch "001 - ….mp3"` in Terminal (this makes the
+      first file the newest without moving it). If the device now plays `002`
+      first, it sorts by time; if it still plays `001` first, it follows the
+      order of creation. Note the result here: if it sorts by time, `sync`
+      could reorder by re-stamping instead of copying again.
 - [ ] **Appending keeps the order.** Sync, listen, then sync again after new
       episodes arrived: do the new files play after the old ones?
-- [ ] **After deleting files on the device**, new files may take over the freed
-      directory slots and play early. `fincast sync` refuses to append in the
-      cases it can detect and asks for `--rebuild`; check whether deleting the
-      *first* files and then appending still plays in order.
+- [ ] **Removing and adding.** `fincast remove` an early episode, convert new
+      ones, `fincast sync`: `sync` writes the files after the gap again. Check
+      that the folder still plays in number order.
+- [ ] **Folder order after `fincast move`.** Move the last folder to the
+      front, sync, and check that it plays first.
+- [ ] **The record file is ignored.** `sync` keeps `.fincast-sync.json` in the
+      device's top folder. Check that the device does not stumble over it.
 - [ ] **Volume label is `SWIM PRO`** and the mount point is `/Volumes/SWIM PRO`
       on macOS. `fincast doctor` and `fincast sync` (without `--to`) rely on it.
 - [ ] **Folder skipping** (hold Volume + or - for about 2 seconds) moves between
@@ -38,12 +48,28 @@ items off (and correct them) as you verify.
       drives. fincast never copies hidden files, but check whether the device
       tries to play Finder's (`dot_clean` removes them).
 
-## Known from Shokz's MP3 storage guide (as summarized in CLAUDE.md)
+## What is known about play order
 
-- MP3 mode plays MP3, AAC, M4A, FLAC, WAV, APE, WMA; 32 GB storage.
-- Files are dragged onto the USB drive.
-- Playback order does not reliably follow file name order.
-- Folders are supported.
+- Shokz's MP3 storage guide: "playback order may not follow the filename
+  order you see on your computer", and number prefixes "may not determine
+  playback order by itself". It does not say what does.
+  <https://shokz.com/blogs/news/openswim-pro-mp3-storage>
+- The same guide: after a firmware update, folders can be skipped by holding
+  Volume + or - for about 2 seconds in MP3 mode. Shokz's support page adds
+  that app version 5.6.0 or later can switch playlists and choose the
+  playback order. <https://shokz.com/pages/openswimpro-support>
+- Pod2Swim, an app that fills the same device, states: "OpenSwim Pro plays
+  files in the order they were transmitted, which maps to their file
+  timestamps", and that it stamps files in ascending order.
+  <https://pod2swim.com/support/>
+- TrackPort, another such app, calls Shokz players "transmission-time
+  devices" and warns that leftover files from earlier syncs mix into the new
+  order. <https://trackport.app/>
+- MP3 mode plays MP3, AAC, M4A, FLAC, WAV, APE, WMA; 32 GB storage. Files are
+  dragged onto the USB drive. Folders are supported.
+
+None of this is from a test on a device by this project (looked up
+2026-12-14).
 
 ## Storage planning
 

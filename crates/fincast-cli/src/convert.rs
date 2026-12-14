@@ -173,8 +173,11 @@ impl Job<'_> {
                 .iter()
                 .find(|existing| existing.id == item.id)
                 .cloned();
+            // Number 0 marks an item whose files were removed from the folder:
+            // converted again (--force), it goes to the end.
             let index = previous
                 .as_ref()
+                .filter(|existing| existing.index > 0)
                 .map_or_else(|| manifest.last_index() + 1, |existing| existing.index);
 
             self.progress.status(format!("{label} {}", item.title));

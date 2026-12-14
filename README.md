@@ -31,8 +31,10 @@ bot checks. See [What it will not do](#what-it-will-not-do).
 - **One folder per show, playlist or channel**, named `NN Name`, with files
   named `NNN - Title.mp3`: plain ASCII, safe on FAT32/exFAT, at most 80 characters.
 - **Play order that survives the device.** Podcasts are numbered oldest first;
-  playlists keep their order; `fincast sync` copies one file at a time in that
-  order, because small players follow copy order rather than file names.
+  playlists keep their order; `fincast sync` writes one file at a time in that
+  order, because the device follows arrival order rather than file names.
+- **One folder to look after.** `fincast list`, `move`, `rename` and `remove`
+  arrange the output folder, and `sync` makes the device match it.
 - **Sensible sizes.** Speech becomes MP3 64 kbps mono (about 29 MB per hour);
   music becomes 160 kbps stereo. An MP3 that is already small enough is not
   re-encoded, only retagged.
@@ -101,7 +103,10 @@ of MP3 folders.
 ```
 fincast plan <URL>...        # dry run: show what would be converted, in play order
 fincast convert <URL>...     # download, convert, tag and name
-fincast sync                 # copy the output onto the device in play order
+fincast sync                 # make the device match the output folder, in play order
+fincast list                 # the output folder in play order, and how the device compares
+fincast move 3 1             # folder 3 plays first (renumbers the names)
+fincast remove 2/1           # delete file 1 of folder 2
 fincast doctor               # check tools, device and configuration
 fincast update-ytdlp         # update yt-dlp (with --tools container: rebuild the image)
 fincast login youtube        # a separate login just for fincast (also: linkedin)
@@ -119,6 +124,7 @@ fincast logout youtube       # remove it again
 | YouTube playlist (`/playlist?list=`) | The playlist, in playlist order. |
 | YouTube channel (`/@name`) | The channel's uploads, oldest first. |
 | LinkedIn post with a video | The video's audio, filed under the author. |
+| LinkedIn event replay (`linkedin.com/events/…`) | The replay's audio. Needs `fincast login linkedin` first; a Premium replay needs an account with Premium. Use `--collection NAME` to pick the folder. |
 | Spotify | **Refused.** Spotify's audio is DRM-protected. Use the show's Apple Podcasts link or RSS feed instead. |
 
 ### `convert` options
@@ -153,14 +159,32 @@ fincast sync --to E:\                        # Windows
 ```
 
 On macOS and Linux `--to` can be left out when the drive is called `SWIM PRO`.
-`sync` copies folders and files strictly in sorted order, one at a time. New
-episodes are appended on later runs. If appending would break the play order
-(for example after you deleted early files on the device), that folder is
-skipped; `--rebuild` deletes and re-copies it. `--dry-run` shows what would
-happen. Eject the drive safely before unplugging.
+`sync` makes the device hold what the output folder holds: it writes folders
+and files strictly in name order, one at a time, gives each a later timestamp
+than the one before, and takes off what you removed from the folder. It only
+ever removes files it copied itself. If something earlier changed, what comes
+after it is written again, so that nothing new lands in front of older files.
+`--dry-run` shows what would happen; `--rebuild` starts over. Eject the drive
+safely before unplugging.
 
-Whether your device really plays in copy order is the one thing fincast cannot
-check for you. Please see [docs/device-notes.md](docs/device-notes.md).
+How the device really orders files is the one thing fincast cannot check for
+you. Please see [docs/device-notes.md](docs/device-notes.md).
+
+### Looking after the output folder
+
+```
+fincast list                 # folders in play order; with the device connected, what a sync would change
+fincast list 2               # the files of folder 2
+fincast move 3 1             # folder 3 plays first
+fincast move 2/5 1           # file 5 of folder 2 plays first in its folder
+fincast rename 2 "Morning"   # new name, same number
+fincast remove 2/1 3         # delete file 1 of folder 2, and all of folder 3
+```
+
+Folders and files are named by their number in `fincast list` or by part of
+their name. A file manager works just as well: `sync` takes the folder as it
+is. Set `output` in the config file so that the folder has one fixed place.
+More in [docs/library.md](docs/library.md).
 
 ### Content that needs a signed-in account
 

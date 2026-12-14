@@ -911,6 +911,156 @@ fn sync_without_a_device_fails_clearly() {
 }
 
 #[test]
+fn the_output_folder_can_be_arranged_and_the_device_follows() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    assert_exit(&sandbox.convert("rss-feed.json", FEED_URL, &[]), 0);
+    assert_exit(
+        &sandbox.convert("youtube-playlist.json", PLAYLIST_URL, &[]),
+        0,
+    );
+    let device = sandbox.dir.path().join("SWIM PRO");
+    std::fs::create_dir(&device).unwrap();
+    let run = |args: &[&str]| {
+        sandbox
+            .command("rss-feed.json")
+            .args(args)
+            .arg("-o")
+            .arg(sandbox.out())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let sync = || {
+        let output = sandbox
+            .command("rss-feed.json")
+            .args(["sync", "--from"])
+            .arg(sandbox.out())
+            .arg("--to")
+            .arg(&device)
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        text(&output.stdout)
+    };
+    let list = || {
+        let output = sandbox
+            .command("rss-feed.json")
+            .args(["list", "-o"])
+            .arg(sandbox.out())
+            .arg("--to")
+            .arg(&device)
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        text(&output.stdout)
+    };
+
+    // Before the first sync everything is still to come.
+    let listing = list();
+    assert!(
+        listing.contains("  1  01 Fincast Fixture Show") && listing.contains("3 files"),
+        "{listing}"
+    );
+    assert_eq!(listing.matches("3 files to copy").count(), 2, "{listing}");
+    assert!(
+        listing.contains("copies 6 files to") && listing.contains("takes 0 files off it"),
+        "{listing}"
+    );
+    sync();
+    let listing = list();
+    assert_eq!(listing.matches("on the device").count(), 2, "{listing}");
+    assert!(listing.contains("is up to date"), "{listing}");
+
+    // The playlist should play first.
+    let output = run(&["move", "swim", "1"]);
+    assert_exit(&output, 0);
+    assert_eq!(
+        files_in(&sandbox.out()),
+        ["01 Swim Set Long & Steady", "02 Fincast Fixture Show"]
+    );
+    // Its last track should open it.
+    assert_exit(&run(&["move", "1/3", "1"]), 0);
+    assert_eq!(
+        files_in(&sandbox.out().join("01 Swim Set Long & Steady"))[1..],
+        [
+            "001 - Closing Track.mp3",
+            "002 - Opening Theme (Live).mp3",
+            "003 - Zweites Stuck Wellen.mp3"
+        ]
+    );
+    // One episode has been listened to. Nobody is there to ask, so --yes.
+    let output = run(&["remove", "fixture/1"]);
+    assert_exit(&output, 1);
+    assert!(text(&output.stderr).contains("--yes"));
+    assert_eq!(
+        files_in(&sandbox.out().join("02 Fincast Fixture Show")).len(),
+        4
+    );
+    assert_exit(&run(&["remove", "fixture/1", "--yes"]), 0);
+    assert_exit(&run(&["rename", "fixture", "Morning: Show?"]), 0);
+    assert_eq!(
+        files_in(&sandbox.out()),
+        ["01 Swim Set Long & Steady", "02 Morning Show"]
+    );
+
+    let listing = list();
+    assert!(
+        listing.contains("copies 5 files to") && listing.contains("takes 6 files off it"),
+        "{listing}"
+    );
+    let output = run(&["list", "2"]);
+    assert_exit(&output, 0);
+    let listing = text(&output.stdout);
+    assert!(
+        listing.starts_with("02 Morning Show\n")
+            && listing.contains("   1 ")
+            && listing.contains("002 - Episode 2 Already small.mp3"),
+        "{listing}"
+    );
+
+    // The device ends up exactly like the folder, written in play order.
+    let stdout = sync();
+    let copies: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("copy     "))
+        .collect();
+    assert_eq!(
+        copies,
+        [
+            "01 Swim Set Long & Steady/001 - Closing Track.mp3",
+            "01 Swim Set Long & Steady/002 - Opening Theme (Live).mp3",
+            "01 Swim Set Long & Steady/003 - Zweites Stuck Wellen.mp3",
+            "02 Morning Show/002 - Episode 2 Already small.mp3",
+            "02 Morning Show/003 - Episode 3 Uber Wasser - Finale.mp3",
+        ]
+    );
+    assert_eq!(
+        files_in(&device),
+        [
+            ".fincast-sync.json",
+            "01 Swim Set Long & Steady",
+            "02 Morning Show"
+        ]
+    );
+    assert_eq!(files_in(&device.join("02 Morning Show")).len(), 2);
+
+    // The removed episode is remembered: converting the feed again leaves it out.
+    let before = sandbox.downloads();
+    let output = sandbox.convert("rss-feed.json", FEED_URL, &[]);
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stdout).contains("Converted 0, already there 3"),
+        "{}",
+        text(&output.stdout)
+    );
+    assert_eq!(sandbox.downloads(), before);
+    assert_eq!(files_in(&sandbox.out()).len(), 2, "no third folder appears");
+}
+
+#[test]
 fn doctor_reports_tools() {
     let sandbox = Sandbox::new();
     let output = sandbox

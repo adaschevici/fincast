@@ -1,32 +1,113 @@
-//! `fincast sync`: copy an output directory onto the device in play order.
+//! `fincast sync`: make the device match an output directory, in play order.
 //!
-//! Small FAT players tend to play files in directory-entry order, which is
-//! the order the files were created in, not name order. So folders and files
-//! are created strictly one at a time, in sorted order, each fully written
-//! before the next starts. (Likely, not guaranteed: see docs/device-notes.md.)
+//! How the OpenSwim Pro orders files is not documented. Shokz only says that
+//! file names do not decide it; other tools for the device say it plays in
+//! the order the files arrived, read from their timestamps. Small FAT players
+//! in general follow the directory-entry order, which is the order of
+//! creation as long as no earlier entry was deleted. `sync` satisfies both
+//! readings (see docs/device-notes.md):
+//!
+//! - folders and files are created strictly one at a time, in sorted order,
+//!   each fully written before the next starts;
+//! - every file gets a modification time later than the one before it;
+//! - nothing is ever created behind a gap: when an earlier file or folder
+//!   left the device, everything after the gap is removed and copied again
+//!   before anything new is added.
+//!
+//! To know what it may remove, `sync` keeps a small record on the device
+//! (`.fincast-sync.json`) of the files it copied, in the order it created
+//! them. Files it did not copy are never deleted, except with `--rebuild`
+//! when they carry the name of a file that has to be copied.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
+use serde::{Deserialize, Serialize};
 
 use crate::args::SyncArgs;
 use crate::config::Config;
 use crate::device;
 use crate::outcome::Outcome;
 
+/// The record `sync` keeps in the device's top folder.
+pub const RECORD_FILE: &str = ".fincast-sync.json";
+
+const RECORD_VERSION: u32 = 1;
+
+/// FAT stores modification times in steps of two seconds.
+const STAMP_STEP: Duration = Duration::from_secs(2);
+
+/// One file `sync` copied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RecordFile {
+    name: String,
+    size: u64,
+}
+
+/// One folder `sync` created or filled. `files` is in creation order; `None`
+/// marks a place whose file has left the device since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RecordFolder {
+    name: String,
+    files: Vec<Option<RecordFile>>,
+}
+
+/// What `sync` knows about the device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Record {
+    version: u32,
+    /// The output directory the device was last filled from.
+    #[serde(default)]
+    library: Option<String>,
+    /// Set while a sync is running. If it is still set at the next sync, the
+    /// last one was cut short and the order on the device is unknown.
+    #[serde(default)]
+    interrupted: bool,
+    /// Folders in creation order; `None` marks a place whose folder has left.
+    #[serde(default)]
+    folders: Vec<Option<RecordFolder>>,
+}
+
 /// What a sync did (or would do with `dry_run`).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SyncReport {
     /// Files copied, as `folder/file`, in the order they were written.
     pub copied: Vec<String>,
-    /// Files that were already on the device.
+    /// Files removed from the device, as `folder/file`.
+    pub removed: Vec<String>,
+    /// Files that were already on the device and stay.
     pub already_there: u32,
-    /// Folders deleted and re-copied (`--rebuild`).
-    pub rebuilt: Vec<String>,
-    /// Folders left alone because appending would break the play order.
+    /// Folders left alone because files fincast did not copy are in the way.
+    pub skipped: Vec<String>,
+}
+
+/// How one folder of the output directory compares with the device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderState {
+    /// The folder's name.
+    pub name: String,
+    /// Files in the folder.
+    pub total: u32,
+    /// Files a sync would copy.
+    pub to_copy: u32,
+    /// Whether the device holds the folder already.
+    pub on_device: bool,
+}
+
+/// What a sync would change, for `fincast list`.
+#[derive(Debug, Default)]
+pub struct Preview {
+    /// One entry per folder of the output directory that holds MP3 files.
+    pub folders: Vec<FolderState>,
+    /// Files a sync would take off the device.
+    pub to_remove: u32,
+    /// Folders a sync would take off the device for good.
+    pub leaving: Vec<String>,
+    /// Folders a sync would skip.
     pub skipped: Vec<String>,
 }
 
@@ -34,18 +115,7 @@ pub fn run(args: SyncArgs, config: &Config) -> anyhow::Result<Outcome> {
     let from = args.from.clone().unwrap_or_else(|| config.output_dir());
     let to = match args.to.clone() {
         Some(path) => path,
-        None => {
-            let mut mounted = device::find_mounted();
-            match mounted.len() {
-                1 => mounted.remove(0),
-                0 => bail!(
-                    "no device found. Connect the OpenSwim Pro in MP3 mode and pass its mount point, \
-                     for example: fincast sync --to \"/Volumes/{}\"",
-                    device::VOLUME_LABEL
-                ),
-                _ => bail!("several candidate devices are mounted; pick one with --to"),
-            }
-        }
+        None => find_device()?,
     };
     let report = sync(&from, &to, args.dry_run, args.rebuild, &mut |line| {
         println!("{line}")
@@ -58,13 +128,24 @@ pub fn run(args: SyncArgs, config: &Config) -> anyhow::Result<Outcome> {
         to.display(),
         report.already_there
     );
-    for folder in &report.skipped {
+    if !report.removed.is_empty() {
+        let verb = if args.dry_run {
+            "Would remove"
+        } else {
+            "Removed"
+        };
         println!(
-            "Skipped \"{folder}\": the device already holds later files, so new ones would play out of \
-             order. Re-run with --rebuild to delete and re-copy that folder on the device."
+            "{verb} {} file(s) from the device that left the folder or had to move.",
+            report.removed.len()
         );
     }
-    if !args.dry_run && !report.copied.is_empty() {
+    for folder in &report.skipped {
+        println!(
+            "Skipped \"{folder}\": the device holds files with the same names that fincast did not copy. \
+             Re-run with --rebuild to replace them."
+        );
+    }
+    if !args.dry_run && (!report.copied.is_empty() || !report.removed.is_empty()) {
         println!("Eject the device safely before unplugging it.");
     }
     Ok(Outcome {
@@ -74,11 +155,25 @@ pub fn run(args: SyncArgs, config: &Config) -> anyhow::Result<Outcome> {
     })
 }
 
-fn is_hidden(name: &str) -> bool {
+/// The mounted device, when exactly one is found.
+pub fn find_device() -> anyhow::Result<PathBuf> {
+    let mut mounted = device::find_mounted();
+    match mounted.len() {
+        1 => Ok(mounted.remove(0)),
+        0 => bail!(
+            "no device found. Connect the OpenSwim Pro in MP3 mode and pass its mount point, \
+             for example: fincast sync --to \"/Volumes/{}\"",
+            device::VOLUME_LABEL
+        ),
+        _ => bail!("several candidate devices are mounted; pick one with --to"),
+    }
+}
+
+pub(crate) fn is_hidden(name: &str) -> bool {
     name.starts_with('.')
 }
 
-fn is_mp3(name: &str) -> bool {
+pub(crate) fn is_mp3(name: &str) -> bool {
     !is_hidden(name)
         && Path::new(name)
             .extension()
@@ -86,7 +181,7 @@ fn is_mp3(name: &str) -> bool {
 }
 
 /// Sorted names of entries in `dir` accepted by `keep`.
-fn list(dir: &Path, keep: impl Fn(&Path, &str) -> bool) -> anyhow::Result<Vec<String>> {
+pub(crate) fn list(dir: &Path, keep: impl Fn(&Path, &str) -> bool) -> anyhow::Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in
         std::fs::read_dir(dir).with_context(|| format!("could not read {}", dir.display()))?
@@ -101,20 +196,22 @@ fn list(dir: &Path, keep: impl Fn(&Path, &str) -> bool) -> anyhow::Result<Vec<St
     Ok(names)
 }
 
-fn mp3_files(dir: &Path) -> anyhow::Result<Vec<String>> {
+pub(crate) fn mp3_files(dir: &Path) -> anyhow::Result<Vec<String>> {
     list(dir, |path, name| path.is_file() && is_mp3(name))
 }
 
 /// Copies one file completely (data flushed to the device) before returning.
-fn copy_one(source: &Path, dest: &Path) -> io::Result<u64> {
+fn copy_one(source: &Path, dest: &Path, stamp: SystemTime) -> io::Result<u64> {
     let result = (|| {
         let mut input = File::open(source)?;
         let mut output = File::create_new(dest)?;
         let copied = io::copy(&mut input, &mut output)?;
-        output.sync_all()?;
         if copied != input.metadata()?.len() {
             return Err(io::Error::other("the copy is shorter than the original"));
         }
+        // Not every filesystem takes a time; the copy order still stands.
+        let _ = output.set_modified(stamp);
+        output.sync_all()?;
         Ok(copied)
     })();
     if result.is_err() {
@@ -133,15 +230,199 @@ fn flush_dir(dir: &Path) {
     let _ = dir;
 }
 
-/// Copies `from` (a fincast output directory, or a single collection folder)
-/// into `to`, reporting each action through `say`.
-pub fn sync(
-    from: &Path,
-    to: &Path,
-    dry_run: bool,
-    rebuild: bool,
-    say: &mut dyn FnMut(String),
-) -> anyhow::Result<SyncReport> {
+/// Sets a directory's modification time (where the platform allows it).
+fn stamp_dir(dir: &Path, time: SystemTime) {
+    #[cfg(unix)]
+    if let Ok(handle) = File::open(dir) {
+        let _ = handle.set_modified(time);
+    }
+    #[cfg(not(unix))]
+    let _ = (dir, time);
+}
+
+/// A name from the record that is safe to join onto the device's path.
+fn safe_name(name: &str) -> bool {
+    !name.is_empty() && !is_hidden(name) && !name.contains(['/', '\\'])
+}
+
+fn read_record(to: &Path) -> Record {
+    let Ok(text) = std::fs::read_to_string(to.join(RECORD_FILE)) else {
+        return Record::default();
+    };
+    match serde_json::from_str::<Record>(&text) {
+        Ok(record) if record.version <= RECORD_VERSION => record,
+        // Unreadable or written by a newer fincast: own nothing rather than guess.
+        _ => Record::default(),
+    }
+}
+
+/// Writes the record in place, so that its directory entry stays where it is.
+fn write_record(to: &Path, record: &Record) -> anyhow::Result<()> {
+    let path = to.join(RECORD_FILE);
+    let mut text = serde_json::to_string_pretty(record).context("could not write the record")?;
+    text.push('\n');
+    std::fs::write(&path, text).with_context(|| format!("could not write {}", path.display()))?;
+    if let Ok(file) = File::open(&path) {
+        let _ = file.sync_all();
+    }
+    Ok(())
+}
+
+/// What comparing a directory's contents (in creation order) with the wanted
+/// contents (in play order) asks for.
+#[derive(Debug, PartialEq, Eq)]
+struct Reconciled<T> {
+    /// Places that stay as they are; `None` where an entry has left.
+    kept: Vec<Option<T>>,
+    /// Entries to take off the device.
+    remove: Vec<T>,
+    /// Entries of `wanted` from this index on have to be created, in order.
+    create_from: usize,
+}
+
+/// Keeps the longest run of entries that are already in play order with no
+/// gap in front of anything new. Entries that are no longer wanted leave a
+/// gap; a gap is harmless until something has to be created after it, and
+/// then everything behind the gap is removed and created again.
+fn reconcile<T: Clone + PartialEq>(
+    slots: &[Option<T>],
+    wanted: &[T],
+    start_over: bool,
+) -> Reconciled<T> {
+    let mut slots = slots.to_vec();
+    while matches!(slots.last(), Some(None)) {
+        slots.pop();
+    }
+    let mut matched = 0;
+    let mut first_gap = start_over.then_some((0, 0));
+    let mut out_of_order = None;
+    let mut remove = Vec::new();
+    for (index, slot) in slots.iter_mut().enumerate() {
+        let Some(entry) = slot else {
+            first_gap.get_or_insert((index, matched));
+            continue;
+        };
+        if wanted.get(matched) == Some(entry) {
+            matched += 1;
+        } else if wanted.contains(entry) {
+            out_of_order = Some((index, matched));
+            break;
+        } else {
+            remove.push(entry.clone());
+            *slot = None;
+            first_gap.get_or_insert((index, matched));
+        }
+    }
+    let creates = start_over || out_of_order.is_some() || matched < wanted.len();
+    let cut = if creates {
+        first_gap.or(out_of_order)
+    } else {
+        None
+    };
+    let create_from = match cut {
+        Some((index, matched_there)) => {
+            remove.extend(slots.drain(index..).flatten());
+            matched_there
+        }
+        None => matched,
+    };
+    while matches!(slots.last(), Some(None)) {
+        slots.pop();
+    }
+    Reconciled {
+        kept: slots,
+        remove,
+        create_from,
+    }
+}
+
+/// One folder of the output directory.
+struct Wanted {
+    name: String,
+    source: PathBuf,
+    files: Vec<RecordFile>,
+}
+
+enum Action {
+    RemoveFile { folder: String, file: String },
+    RemoveFolder { folder: String },
+    CreateFolder { folder: String },
+    Copy { folder: String, file: String },
+}
+
+struct Plan {
+    actions: Vec<Action>,
+    sources: BTreeMap<String, PathBuf>,
+    /// Everything that may be on the device while the actions run.
+    during: Record,
+    /// The device once they are done.
+    after: Record,
+    /// Whether `after` differs from the record on the device.
+    record_changed: bool,
+    /// Newest modification time among the files that stay.
+    newest: Option<SystemTime>,
+    already_there: u32,
+    skipped: Vec<String>,
+    folders: Vec<FolderState>,
+    leaving: Vec<String>,
+}
+
+/// Size of a file on the device; remembers the newest modification time seen.
+fn stat(path: &Path, newest: &mut Option<SystemTime>) -> Option<u64> {
+    let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?;
+    if let Ok(time) = meta.modified() {
+        *newest = Some(newest.map_or(time, |seen| seen.max(time)));
+    }
+    Some(meta.len())
+}
+
+/// The folders to put on the device, and whether `from` is a single folder
+/// rather than a whole output directory.
+fn wanted_folders(from: &Path) -> anyhow::Result<(Vec<Wanted>, bool)> {
+    let mut folders: Vec<(PathBuf, String)> =
+        list(from, |path, name| path.is_dir() && !is_hidden(name))?
+            .into_iter()
+            .map(|name| (from.join(&name), name))
+            .collect();
+    let mut single = false;
+    if folders.is_empty() && !mp3_files(from)?.is_empty() {
+        let name = from
+            .canonicalize()
+            .ok()
+            .and_then(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .context("could not work out the folder name to use on the device")?;
+        folders.push((from.to_path_buf(), name));
+        single = true;
+    }
+    let mut wanted = Vec::new();
+    for (source, name) in folders {
+        let mut files = Vec::new();
+        for file in mp3_files(&source)? {
+            let path = source.join(&file);
+            let size = std::fs::metadata(&path)
+                .with_context(|| format!("could not read {}", path.display()))?
+                .len();
+            files.push(RecordFile { name: file, size });
+        }
+        if !files.is_empty() {
+            wanted.push(Wanted {
+                name,
+                source,
+                files,
+            });
+        }
+    }
+    Ok((wanted, single))
+}
+
+fn live_names(files: &[Option<RecordFile>]) -> BTreeSet<&str> {
+    files.iter().flatten().map(|f| f.name.as_str()).collect()
+}
+
+fn plan(from: &Path, to: &Path, rebuild: bool) -> anyhow::Result<Plan> {
     if !from.is_dir() {
         bail!(
             "{} is not a directory (run `fincast convert` first, or pass --from)",
@@ -154,100 +435,463 @@ pub fn sync(
             to.display()
         );
     }
-
-    // (source directory, folder name on the device)
-    let mut folders: Vec<(PathBuf, String)> =
-        list(from, |path, name| path.is_dir() && !is_hidden(name))?
-            .into_iter()
-            .map(|name| (from.join(&name), name))
-            .collect();
-    if folders.is_empty() && !mp3_files(from)?.is_empty() {
-        let name = from
-            .canonicalize()
+    let (wanted, single) = wanted_folders(from)?;
+    let library_dir = if single {
+        from.canonicalize()
             .ok()
-            .and_then(|path| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            })
-            .context("could not work out the folder name to use on the device")?;
-        folders.push((from.to_path_buf(), name));
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+    } else {
+        from.canonicalize().ok()
+    };
+    let library = library_dir.map(|path| path.to_string_lossy().into_owned());
+
+    let record = read_record(to);
+    let before = record.clone();
+    let start_over = rebuild || record.interrupted;
+    let mut newest = None;
+
+    // What the record says, checked against what is really there.
+    let mut slots: Vec<Option<RecordFolder>> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for slot in record.folders.clone() {
+        let folder = slot.filter(|folder| {
+            safe_name(&folder.name)
+                && to.join(&folder.name).is_dir()
+                && seen.insert(folder.name.clone())
+        });
+        slots.push(folder.map(|mut folder| {
+            let dir = to.join(&folder.name);
+            let mut names = BTreeSet::new();
+            for slot in &mut folder.files {
+                let there = slot.as_ref().is_some_and(|file| {
+                    safe_name(&file.name)
+                        && stat(&dir.join(&file.name), &mut newest) == Some(file.size)
+                        && names.insert(file.name.clone())
+                });
+                if !there {
+                    *slot = None;
+                }
+            }
+            folder
+        }));
     }
 
-    let mut report = SyncReport::default();
-    for (source_dir, name) in folders {
-        let files = mp3_files(&source_dir)?;
-        if files.is_empty() {
+    // Files that are on the device under a wanted name without being in the
+    // record: identical ones are taken over (an earlier fincast, or a copy
+    // made by hand), different ones are in the way.
+    let mut in_the_way: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for folder in &wanted {
+        let dir = to.join(&folder.name);
+        if !dir.is_dir() {
             continue;
         }
-        let dest_dir = to.join(&name);
-        let mut to_copy = files.clone();
-
-        if dest_dir.is_dir() {
-            let on_device: BTreeSet<String> =
-                list(&dest_dir, |path, name| path.is_file() && !is_hidden(name))?
-                    .into_iter()
-                    .collect();
-            let same_size = |file: &String| {
-                let source = std::fs::metadata(source_dir.join(file))
-                    .map(|meta| meta.len())
-                    .ok();
-                let dest = std::fs::metadata(dest_dir.join(file))
-                    .map(|meta| meta.len())
-                    .ok();
-                source.is_some() && source == dest
-            };
-            let missing: Vec<String> = files
-                .iter()
-                .filter(|file| !on_device.contains(*file))
-                .cloned()
-                .collect();
-            let changed = files
-                .iter()
-                .any(|file| on_device.contains(file) && !same_size(file));
-            let last_on_device = on_device.iter().next_back();
-            let appendable = !changed
-                && missing
-                    .iter()
-                    .all(|file| last_on_device.is_none_or(|last| file > last));
-
-            if missing.is_empty() && !changed {
-                report.already_there += files.len() as u32;
+        let position = slots
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|f| f.name == folder.name));
+        let position = position.unwrap_or_else(|| {
+            slots.push(Some(RecordFolder {
+                name: folder.name.clone(),
+                files: Vec::new(),
+            }));
+            slots.len() - 1
+        });
+        let Some(Some(known)) = slots.get_mut(position) else {
+            continue;
+        };
+        for file in &folder.files {
+            if live_names(&known.files).contains(file.name.as_str()) {
                 continue;
             }
-            if appendable {
-                report.already_there += (files.len() - missing.len()) as u32;
-                to_copy = missing;
-            } else if rebuild {
-                say(format!("rebuild  {name}/"));
-                if !dry_run {
-                    std::fs::remove_dir_all(&dest_dir)
-                        .with_context(|| format!("could not remove {}", dest_dir.display()))?;
-                }
-                report.rebuilt.push(name.clone());
-            } else {
-                report.skipped.push(name);
-                continue;
+            match stat(&dir.join(&file.name), &mut newest) {
+                Some(size) if size == file.size => known.files.push(Some(file.clone())),
+                Some(_) => in_the_way.entry(&folder.name).or_default().push(&file.name),
+                None => {}
             }
-        }
-
-        if !dry_run {
-            std::fs::create_dir_all(&dest_dir)
-                .with_context(|| format!("could not create {}", dest_dir.display()))?;
-        }
-        for file in to_copy {
-            let relative = format!("{name}/{file}");
-            say(format!("copy     {relative}"));
-            if !dry_run {
-                copy_one(&source_dir.join(&file), &dest_dir.join(&file))
-                    .with_context(|| format!("could not copy {relative} to the device"))?;
-            }
-            report.copied.push(relative);
-        }
-        if !dry_run {
-            flush_dir(&dest_dir);
         }
     }
-    if !dry_run {
+
+    let mut plan = Plan {
+        actions: Vec::new(),
+        sources: wanted
+            .iter()
+            .map(|folder| (folder.name.clone(), folder.source.clone()))
+            .collect(),
+        during: Record {
+            version: RECORD_VERSION,
+            library: library.clone(),
+            interrupted: true,
+            folders: slots.clone(),
+        },
+        after: Record {
+            version: RECORD_VERSION,
+            library: library.clone(),
+            // A single folder says nothing about the rest of the device.
+            interrupted: single && before.interrupted,
+            folders: Vec::new(),
+        },
+        record_changed: false,
+        newest,
+        already_there: 0,
+        skipped: Vec::new(),
+        folders: Vec::new(),
+        leaving: Vec::new(),
+    };
+    let mut removals = Vec::new();
+    if rebuild {
+        for (folder, files) in &in_the_way {
+            for file in files {
+                removals.push(Action::RemoveFile {
+                    folder: (*folder).to_owned(),
+                    file: (*file).to_owned(),
+                });
+            }
+        }
+    } else {
+        plan.skipped = in_the_way.keys().map(|name| (*name).to_owned()).collect();
+    }
+    let blocked = |name: &str| !rebuild && in_the_way.contains_key(name);
+
+    // The top level: which folders stay where they are.
+    let slot_names: Vec<Option<String>> = slots
+        .iter()
+        .map(|slot| slot.as_ref().map(|folder| folder.name.clone()))
+        .collect();
+    let wanted_names: Vec<String> = wanted.iter().map(|folder| folder.name.clone()).collect();
+    let top = if single {
+        // One folder on its own: the others are not this run's business.
+        let known = slot_names
+            .iter()
+            .flatten()
+            .any(|name| *name == wanted_names[0]);
+        Reconciled {
+            kept: slot_names.clone(),
+            remove: Vec::new(),
+            create_from: usize::from(known),
+        }
+    } else {
+        reconcile(&slot_names, &wanted_names, start_over)
+    };
+    let slot_of = |name: &str| {
+        slots
+            .iter()
+            .flatten()
+            .find(|folder| folder.name == name)
+            .cloned()
+    };
+
+    for name in &top.remove {
+        if blocked(name) {
+            continue;
+        }
+        let folder = slot_of(name).unwrap_or_else(|| RecordFolder {
+            name: name.clone(),
+            files: Vec::new(),
+        });
+        for file in folder.files.into_iter().flatten() {
+            removals.push(Action::RemoveFile {
+                folder: name.clone(),
+                file: file.name,
+            });
+        }
+        removals.push(Action::RemoveFolder {
+            folder: name.clone(),
+        });
+        if !wanted_names.contains(name) {
+            plan.leaving.push(name.clone());
+        }
+    }
+
+    let mut creations = Vec::new();
+    // Folders that stay in place: bring their files in line.
+    for kept in &top.kept {
+        let Some(name) = kept else {
+            plan.after.folders.push(None);
+            continue;
+        };
+        let known = slot_of(name).unwrap_or_else(|| RecordFolder {
+            name: name.clone(),
+            files: Vec::new(),
+        });
+        let Some(folder) = wanted.iter().find(|folder| folder.name == *name) else {
+            plan.after.folders.push(Some(known));
+            continue;
+        };
+        if blocked(name) {
+            plan.folders.push(FolderState {
+                name: name.clone(),
+                total: folder.files.len() as u32,
+                to_copy: 0,
+                on_device: true,
+            });
+            plan.after.folders.push(Some(known));
+            continue;
+        }
+        let files = reconcile(&known.files, &folder.files, start_over);
+        for file in &files.remove {
+            removals.push(Action::RemoveFile {
+                folder: name.clone(),
+                file: file.name.clone(),
+            });
+        }
+        let mut after = files.kept;
+        for file in &folder.files[files.create_from..] {
+            creations.push(Action::Copy {
+                folder: name.clone(),
+                file: file.name.clone(),
+            });
+            after.push(Some(file.clone()));
+        }
+        plan.already_there += files.create_from as u32;
+        plan.folders.push(FolderState {
+            name: name.clone(),
+            total: folder.files.len() as u32,
+            to_copy: (folder.files.len() - files.create_from) as u32,
+            on_device: true,
+        });
+        plan.after.folders.push(Some(RecordFolder {
+            name: name.clone(),
+            files: after,
+        }));
+    }
+    // Folders to create, in play order.
+    let first_new = if single { 0 } else { top.create_from };
+    let to_create = if single && top.create_from == 1 {
+        &wanted[..0]
+    } else {
+        &wanted[first_new..]
+    };
+    for folder in to_create {
+        if blocked(&folder.name) {
+            plan.folders.push(FolderState {
+                name: folder.name.clone(),
+                total: folder.files.len() as u32,
+                to_copy: 0,
+                on_device: true,
+            });
+            plan.after.folders.push(slot_of(&folder.name));
+            continue;
+        }
+        creations.push(Action::CreateFolder {
+            folder: folder.name.clone(),
+        });
+        for file in &folder.files {
+            creations.push(Action::Copy {
+                folder: folder.name.clone(),
+                file: file.name.clone(),
+            });
+        }
+        plan.folders.push(FolderState {
+            name: folder.name.clone(),
+            total: folder.files.len() as u32,
+            to_copy: folder.files.len() as u32,
+            on_device: slot_of(&folder.name).is_some(),
+        });
+        plan.after.folders.push(Some(RecordFolder {
+            name: folder.name.clone(),
+            files: folder.files.iter().cloned().map(Some).collect(),
+        }));
+    }
+    plan.folders.sort_by(|a, b| a.name.cmp(&b.name));
+
+    // While the actions run, the device may hold the old and the new files.
+    for action in &creations {
+        let Action::Copy { folder, file } = action else {
+            continue;
+        };
+        let Some(size) = wanted
+            .iter()
+            .find(|wanted| wanted.name == *folder)
+            .and_then(|wanted| wanted.files.iter().find(|wanted| wanted.name == *file))
+            .map(|wanted| wanted.size)
+        else {
+            continue;
+        };
+        let entry = RecordFile {
+            name: file.clone(),
+            size,
+        };
+        let position = plan
+            .during
+            .folders
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|f| f.name == *folder));
+        match position.and_then(|index| plan.during.folders[index].as_mut()) {
+            Some(known) => {
+                if !known.files.contains(&Some(entry.clone())) {
+                    known.files.push(Some(entry));
+                }
+            }
+            None => plan.during.folders.push(Some(RecordFolder {
+                name: folder.clone(),
+                files: vec![Some(entry)],
+            })),
+        }
+    }
+
+    let removes_files = removals
+        .iter()
+        .any(|action| matches!(action, Action::RemoveFile { .. }));
+    if let (false, true, Some(previous), Some(current)) =
+        (rebuild, removes_files, &before.library, &library)
+        && previous != current
+    {
+        bail!(
+            "the device was last filled from {previous}. Syncing from {current} would take off what \
+             came from there. Use --from \"{previous}\", or pass --rebuild to switch the device over \
+             to this folder"
+        );
+    }
+
+    plan.actions = removals;
+    plan.actions.extend(creations);
+    plan.record_changed = plan.after != before;
+    Ok(plan)
+}
+
+/// What `sync` would do, without touching anything.
+pub fn preview(from: &Path, to: &Path) -> anyhow::Result<Preview> {
+    let plan = plan(from, to, false)?;
+    let to_remove = plan
+        .actions
+        .iter()
+        .filter(|action| matches!(action, Action::RemoveFile { .. }))
+        .count() as u32;
+    Ok(Preview {
+        to_remove,
+        folders: plan.folders,
+        leaving: plan.leaving,
+        skipped: plan.skipped,
+    })
+}
+
+/// Removes a folder from the device if nothing but hidden files is left in it.
+fn remove_folder(dir: &Path) -> io::Result<bool> {
+    let mut hidden = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if !is_hidden(&entry.file_name().to_string_lossy()) {
+            return Ok(false);
+        }
+        hidden.push(entry.path());
+    }
+    for path in hidden {
+        if path.is_dir() {
+            std::fs::remove_dir_all(&path)?;
+        } else {
+            std::fs::remove_file(&path)?;
+        }
+    }
+    std::fs::remove_dir(dir)?;
+    Ok(true)
+}
+
+/// Makes `to` hold what `from` (a fincast output directory, or a single
+/// collection folder) holds, reporting each action through `say`.
+pub fn sync(
+    from: &Path,
+    to: &Path,
+    dry_run: bool,
+    rebuild: bool,
+    say: &mut dyn FnMut(String),
+) -> anyhow::Result<SyncReport> {
+    let plan = plan(from, to, rebuild)?;
+    let mut report = SyncReport {
+        already_there: plan.already_there,
+        skipped: plan.skipped.clone(),
+        ..SyncReport::default()
+    };
+    let copies = plan
+        .actions
+        .iter()
+        .filter(|action| matches!(action, Action::Copy { .. }))
+        .count() as u32;
+    // Later than everything that stays, and ending about now.
+    let now = SystemTime::now();
+    let mut stamp = now.checked_sub(STAMP_STEP * (copies + 1)).unwrap_or(now);
+    if let Some(newest) = plan.newest {
+        stamp = stamp.max(newest);
+    }
+    let mut next_stamp = move || {
+        stamp += STAMP_STEP;
+        stamp
+    };
+
+    if !dry_run && !plan.actions.is_empty() {
+        write_record(to, &plan.during)?;
+    }
+    // Folder times: a new folder gets its place in the sequence, a folder
+    // that only gains files keeps the time it had.
+    let mut folder_times: BTreeMap<&str, Option<SystemTime>> = BTreeMap::new();
+    for action in &plan.actions {
+        match action {
+            Action::RemoveFile { folder, file } => {
+                let relative = format!("{folder}/{file}");
+                say(format!("remove   {relative}"));
+                if !dry_run {
+                    match std::fs::remove_file(to.join(folder).join(file)) {
+                        Ok(()) => {}
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                        Err(err) => {
+                            return Err(err).with_context(|| {
+                                format!("could not remove {relative} from the device")
+                            });
+                        }
+                    }
+                }
+                report.removed.push(relative);
+            }
+            Action::RemoveFolder { folder } => {
+                if !dry_run {
+                    let dir = to.join(folder);
+                    let removed = remove_folder(&dir)
+                        .with_context(|| format!("could not remove {folder}/ from the device"))?;
+                    if !removed {
+                        say(format!("keep     {folder}/ (it holds other files)"));
+                    }
+                    flush_dir(to);
+                }
+            }
+            Action::CreateFolder { folder } => {
+                let dir = to.join(folder);
+                if !dry_run {
+                    let existed = dir.is_dir();
+                    std::fs::create_dir_all(&dir)
+                        .with_context(|| format!("could not create {}", dir.display()))?;
+                    let time = (!existed).then(&mut next_stamp);
+                    folder_times.insert(folder, time);
+                }
+            }
+            Action::Copy { folder, file } => {
+                let relative = format!("{folder}/{file}");
+                say(format!("copy     {relative}"));
+                if !dry_run {
+                    let dir = to.join(folder);
+                    folder_times.entry(folder).or_insert_with(|| {
+                        std::fs::metadata(&dir)
+                            .and_then(|meta| meta.modified())
+                            .ok()
+                    });
+                    let source = plan
+                        .sources
+                        .get(folder)
+                        .with_context(|| format!("no source for {folder}"))?
+                        .join(file);
+                    copy_one(&source, &dir.join(file), next_stamp())
+                        .with_context(|| format!("could not copy {relative} to the device"))?;
+                }
+                report.copied.push(relative);
+            }
+        }
+    }
+    if !dry_run && (!plan.actions.is_empty() || plan.record_changed) {
+        for (folder, time) in folder_times {
+            let dir = to.join(folder);
+            flush_dir(&dir);
+            if let Some(time) = time {
+                stamp_dir(&dir, time);
+            }
+        }
+        write_record(to, &plan.after)?;
         flush_dir(to);
     }
     Ok(report)
@@ -281,32 +925,131 @@ mod tests {
         dir
     }
 
+    const ALL: [&str; 5] = [
+        "01 First Show/001 - A.mp3",
+        "01 First Show/002 - B.mp3",
+        "01 First Show/003 - C.mp3",
+        "02 Second Show/001 - A.mp3",
+        "02 Second Show/002 - B.mp3",
+    ];
+
     fn run_sync(from: &Path, to: &Path, dry_run: bool, rebuild: bool) -> SyncReport {
         sync(from, to, dry_run, rebuild, &mut |_| {}).unwrap()
+    }
+
+    /// Every visible file on the device, as `folder/file`, sorted.
+    fn device_files(to: &Path) -> Vec<String> {
+        let mut files = Vec::new();
+        for folder in list(to, |path, name| path.is_dir() && !is_hidden(name)).unwrap() {
+            for file in list(&to.join(&folder), |_, name| !is_hidden(name)).unwrap() {
+                files.push(format!("{folder}/{file}"));
+            }
+        }
+        files
+    }
+
+    fn modified(path: &Path) -> SystemTime {
+        std::fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn reconcile_table() {
+        let some = |text: &str| -> Vec<Option<char>> {
+            text.chars().map(|c| (c != '_').then_some(c)).collect()
+        };
+        let chars = |text: &str| -> Vec<char> { text.chars().collect() };
+        // (on the device in creation order, wanted, kept, removed, created)
+        let cases = [
+            ("", "abc", "", "", "abc"),
+            ("abc", "abc", "abc", "", ""),
+            ("ab", "abc", "ab", "", "c"),
+            // The last one left: no gap in front of anything.
+            ("abc", "ab", "ab", "c", ""),
+            ("abc", "abd", "ab", "c", "d"),
+            // One in the middle left: fine until something new arrives.
+            ("abc", "ac", "a_c", "b", ""),
+            ("abc", "acd", "a", "bc", "cd"),
+            ("a_c", "acd", "a", "c", "cd"),
+            ("a_c", "ac", "a_c", "", ""),
+            // The first one left and nothing is new: the rest stays.
+            ("abc", "bc", "_bc", "a", ""),
+            // Something new belongs in front: all after it go again.
+            ("bc", "abc", "", "bc", "abc"),
+            ("ac", "abc", "a", "c", "bc"),
+            // Out of order on the device.
+            ("ba", "ab", "", "ab", "ab"),
+            ("acb", "abc", "a", "bc", "bc"),
+            // Nothing wanted any more.
+            ("abc", "", "", "abc", ""),
+            ("ab_", "ab", "ab", "", ""),
+        ];
+        for (slots, wanted, kept, removed, created) in cases {
+            let result = reconcile(&some(slots), &chars(wanted), false);
+            let mut gone = result.remove.clone();
+            gone.sort();
+            assert_eq!(
+                (
+                    result.kept,
+                    gone,
+                    chars(wanted)[result.create_from..].to_vec()
+                ),
+                (some(kept), chars(removed), chars(created)),
+                "{slots:?} -> {wanted:?}"
+            );
+        }
+        let again = reconcile(&some("abc"), &chars("abc"), true);
+        assert_eq!(
+            (again.kept, again.remove, again.create_from),
+            (vec![], chars("abc"), 0)
+        );
     }
 
     #[test]
     fn copies_folders_and_files_in_sorted_order() {
         let (from, to) = (output(), tempfile::tempdir().unwrap());
         let report = run_sync(from.path(), to.path(), false, false);
-        assert_eq!(
-            report.copied,
-            [
-                "01 First Show/001 - A.mp3",
-                "01 First Show/002 - B.mp3",
-                "01 First Show/003 - C.mp3",
-                "02 Second Show/001 - A.mp3",
-                "02 Second Show/002 - B.mp3",
-            ]
-        );
+        assert_eq!(report.copied, ALL);
         assert_eq!(
             std::fs::read(to.path().join("01 First Show/002 - B.mp3")).unwrap(),
             b"1b"
         );
         // Only MP3s travel: no manifest, no stray or hidden files.
-        let on_device = list(&to.path().join("01 First Show"), |_, _| true).unwrap();
-        assert_eq!(on_device, ["001 - A.mp3", "002 - B.mp3", "003 - C.mp3"]);
+        assert_eq!(device_files(to.path()), ALL);
         assert!(!to.path().join(".hidden").exists());
+        assert!(to.path().join(RECORD_FILE).is_file());
+    }
+
+    #[test]
+    fn every_file_is_stamped_later_than_the_one_before() {
+        let (from, to) = (output(), tempfile::tempdir().unwrap());
+        run_sync(from.path(), to.path(), false, false);
+        write(&from.path().join("01 First Show/004 - D.mp3"), b"1d");
+        write(&from.path().join("03 Third Show/001 - A.mp3"), b"3a");
+        run_sync(from.path(), to.path(), false, false);
+
+        let in_arrival_order = [
+            ALL[0],
+            ALL[1],
+            ALL[2],
+            ALL[3],
+            ALL[4],
+            "01 First Show/004 - D.mp3",
+            "03 Third Show/001 - A.mp3",
+        ];
+        let times: Vec<SystemTime> = in_arrival_order
+            .iter()
+            .map(|file| modified(&to.path().join(file)))
+            .collect();
+        for pair in times.windows(2) {
+            assert!(
+                pair[1].duration_since(pair[0]).unwrap() >= STAMP_STEP,
+                "{times:?}"
+            );
+        }
+        // Within each folder that is the play order too.
+        assert!(
+            modified(&to.path().join("01 First Show")) < modified(&to.path().join("03 Third Show"))
+        );
     }
 
     #[test]
@@ -314,7 +1057,7 @@ mod tests {
         let (from, to) = (output(), tempfile::tempdir().unwrap());
         run_sync(from.path(), to.path(), false, false);
         let report = run_sync(from.path(), to.path(), false, false);
-        assert!(report.copied.is_empty());
+        assert!(report.copied.is_empty() && report.removed.is_empty());
         assert_eq!(report.already_there, 5);
     }
 
@@ -329,36 +1072,99 @@ mod tests {
             report.copied,
             ["01 First Show/004 - D.mp3", "01 First Show/005 - E.mp3"]
         );
-        assert!(report.skipped.is_empty());
+        assert!(report.removed.is_empty() && report.skipped.is_empty());
     }
 
     #[test]
-    fn listened_and_deleted_files_come_back_only_with_rebuild() {
+    fn what_leaves_the_folder_leaves_the_device() {
         let (from, to) = (output(), tempfile::tempdir().unwrap());
         run_sync(from.path(), to.path(), false, false);
-        // The user deleted an early file on the device: re-adding it would put
-        // it after the later ones in directory order.
-        std::fs::remove_file(to.path().join("01 First Show/001 - A.mp3")).unwrap();
 
+        // A listened episode is deleted: only that file goes.
+        std::fs::remove_file(from.path().join("01 First Show/001 - A.mp3")).unwrap();
         let report = run_sync(from.path(), to.path(), false, false);
-        assert_eq!(report.skipped, ["01 First Show"]);
+        assert_eq!(report.removed, [ALL[0]]);
         assert!(report.copied.is_empty());
-        assert!(!to.path().join("01 First Show/001 - A.mp3").exists());
+        assert_eq!(device_files(to.path()), ALL[1..]);
 
-        let report = run_sync(from.path(), to.path(), false, true);
-        assert_eq!(report.rebuilt, ["01 First Show"]);
+        // A new episode must not land in the gap in front of the others, so
+        // the ones behind the gap are written again, in order.
+        write(&from.path().join("01 First Show/004 - D.mp3"), b"1d");
+        let report = run_sync(from.path(), to.path(), false, false);
+        assert_eq!(report.removed, [ALL[1], ALL[2]]);
+        assert_eq!(report.copied, [ALL[1], ALL[2], "01 First Show/004 - D.mp3"]);
+        // The other folder is not touched.
+        assert_eq!(report.already_there, 2);
+
+        // With no gap left, the next episode is simply added.
+        write(&from.path().join("01 First Show/005 - E.mp3"), b"1e");
+        let report = run_sync(from.path(), to.path(), false, false);
+        assert_eq!(report.copied, ["01 First Show/005 - E.mp3"]);
+        assert!(report.removed.is_empty());
+    }
+
+    #[test]
+    fn a_removed_folder_leaves_and_other_music_stays() {
+        let (from, to) = (output(), tempfile::tempdir().unwrap());
+        write(&to.path().join("My Music/song.mp3"), b"mine");
+        run_sync(from.path(), to.path(), false, false);
+        write(&to.path().join("01 First Show/.DS_Store"), b"finder");
+        write(&to.path().join("02 Second Show/my own.mp3"), b"mine too");
+
+        std::fs::remove_dir_all(from.path().join("01 First Show")).unwrap();
+        std::fs::remove_dir_all(from.path().join("02 Second Show")).unwrap();
+        write(&from.path().join("03 Third Show/001 - A.mp3"), b"3a");
+        let report = run_sync(from.path(), to.path(), false, false);
+        assert_eq!(report.removed, ALL);
+        assert_eq!(
+            device_files(to.path()),
+            [
+                "02 Second Show/my own.mp3",
+                "03 Third Show/001 - A.mp3",
+                "My Music/song.mp3"
+            ]
+        );
+        assert!(!to.path().join("01 First Show").exists());
+    }
+
+    #[test]
+    fn a_reordered_folder_is_written_again_in_its_new_place() {
+        let (from, to) = (output(), tempfile::tempdir().unwrap());
+        run_sync(from.path(), to.path(), false, false);
+        // "Second Show" moves to the front; its number changes with it.
+        std::fs::rename(
+            from.path().join("02 Second Show"),
+            from.path().join("00 Second Show"),
+        )
+        .unwrap();
+        let report = run_sync(from.path(), to.path(), false, false);
+        assert_eq!(report.removed, ALL);
         assert_eq!(
             report.copied,
             [
-                "01 First Show/001 - A.mp3",
-                "01 First Show/002 - B.mp3",
-                "01 First Show/003 - C.mp3"
+                "00 Second Show/001 - A.mp3",
+                "00 Second Show/002 - B.mp3",
+                ALL[0],
+                ALL[1],
+                ALL[2],
             ]
         );
+        assert!(!to.path().join("02 Second Show").exists());
     }
 
     #[test]
-    fn changed_file_needs_rebuild() {
+    fn a_file_deleted_on_the_device_comes_back_in_order() {
+        let (from, to) = (output(), tempfile::tempdir().unwrap());
+        run_sync(from.path(), to.path(), false, false);
+        std::fs::remove_file(to.path().join(ALL[0])).unwrap();
+        let report = run_sync(from.path(), to.path(), false, false);
+        assert_eq!(report.removed, [ALL[1], ALL[2]]);
+        assert_eq!(report.copied, [ALL[0], ALL[1], ALL[2]]);
+        assert_eq!(device_files(to.path()), ALL);
+    }
+
+    #[test]
+    fn a_changed_file_is_replaced_along_with_what_follows_it() {
         let (from, to) = (output(), tempfile::tempdir().unwrap());
         run_sync(from.path(), to.path(), false, false);
         write(
@@ -366,13 +1172,108 @@ mod tests {
             b"re-encoded, longer",
         );
         let report = run_sync(from.path(), to.path(), false, false);
-        assert_eq!(report.skipped, ["02 Second Show"]);
-        let report = run_sync(from.path(), to.path(), false, true);
-        assert_eq!(report.rebuilt, ["02 Second Show"]);
+        assert_eq!(report.removed, [ALL[3], ALL[4]]);
+        assert_eq!(report.copied, [ALL[3], ALL[4]]);
         assert_eq!(
             std::fs::read(to.path().join("02 Second Show/001 - A.mp3")).unwrap(),
             b"re-encoded, longer"
         );
+    }
+
+    #[test]
+    fn files_fincast_did_not_copy_are_only_replaced_with_rebuild() {
+        let (from, to) = (output(), tempfile::tempdir().unwrap());
+        // Same name, other content, put there by someone else.
+        write(&to.path().join(ALL[0]), b"someone else's");
+        // Same name and size: taken over as already there.
+        write(&to.path().join(ALL[3]), b"2a");
+
+        let report = run_sync(from.path(), to.path(), false, false);
+        assert_eq!(report.skipped, ["01 First Show"]);
+        assert_eq!(report.copied, [ALL[4]]);
+        assert_eq!(report.already_there, 1);
+        assert_eq!(
+            std::fs::read(to.path().join(ALL[0])).unwrap(),
+            b"someone else's"
+        );
+
+        let report = run_sync(from.path(), to.path(), false, true);
+        assert!(report.skipped.is_empty());
+        assert_eq!(report.copied, ALL);
+        assert_eq!(std::fs::read(to.path().join(ALL[0])).unwrap(), b"1a");
+    }
+
+    #[test]
+    fn a_device_filled_before_there_was_a_record_is_taken_over() {
+        let (from, to) = (output(), tempfile::tempdir().unwrap());
+        run_sync(from.path(), to.path(), false, false);
+        std::fs::remove_file(to.path().join(RECORD_FILE)).unwrap();
+
+        let report = run_sync(from.path(), to.path(), false, false);
+        assert!(report.copied.is_empty() && report.removed.is_empty());
+        assert_eq!(report.already_there, 5);
+        // From now on fincast knows the files are its own.
+        std::fs::remove_dir_all(from.path().join("02 Second Show")).unwrap();
+        let report = run_sync(from.path(), to.path(), false, false);
+        assert_eq!(report.removed, [ALL[3], ALL[4]]);
+    }
+
+    #[test]
+    fn a_sync_that_was_cut_short_starts_over() {
+        let (from, to) = (output(), tempfile::tempdir().unwrap());
+        run_sync(from.path(), to.path(), false, false);
+        let path = to.path().join(RECORD_FILE);
+        let mut record: Record =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(!record.interrupted);
+        assert_eq!(record.folders.len(), 2);
+        record.interrupted = true;
+        write_record(to.path(), &record).unwrap();
+
+        let report = run_sync(from.path(), to.path(), false, false);
+        assert_eq!(report.removed, ALL);
+        assert_eq!(report.copied, ALL);
+        let report = run_sync(from.path(), to.path(), false, false);
+        assert!(report.copied.is_empty());
+    }
+
+    #[test]
+    fn another_output_folder_does_not_wipe_the_device_by_accident() {
+        let (from, to) = (output(), tempfile::tempdir().unwrap());
+        run_sync(from.path(), to.path(), false, false);
+        let other = tempfile::tempdir().unwrap();
+        write(&other.path().join("01 Test/001 - T.mp3"), b"t");
+
+        let error = sync(other.path(), to.path(), false, false, &mut |_| {}).unwrap_err();
+        assert!(error.to_string().contains("--rebuild"), "{error}");
+        assert_eq!(device_files(to.path()), ALL);
+
+        let report = run_sync(other.path(), to.path(), false, true);
+        assert_eq!(report.copied, ["01 Test/001 - T.mp3"]);
+        assert_eq!(device_files(to.path()), ["01 Test/001 - T.mp3"]);
+    }
+
+    #[test]
+    fn a_tampered_record_cannot_reach_outside_the_device() {
+        let (from, to) = (output(), tempfile::tempdir().unwrap());
+        let outside = tempfile::tempdir().unwrap();
+        write(&outside.path().join("keep.mp3"), b"k");
+        let sneaky = format!("../{}", outside.path().file_name().unwrap().display());
+        let record = Record {
+            version: RECORD_VERSION,
+            library: None,
+            interrupted: false,
+            folders: vec![Some(RecordFolder {
+                name: sneaky,
+                files: vec![Some(RecordFile {
+                    name: "keep.mp3".into(),
+                    size: 1,
+                })],
+            })],
+        };
+        write_record(to.path(), &record).unwrap();
+        run_sync(from.path(), to.path(), false, false);
+        assert!(outside.path().join("keep.mp3").is_file());
     }
 
     #[test]
@@ -392,21 +1293,38 @@ mod tests {
     fn a_single_collection_folder_can_be_synced() {
         let (from, to) = (output(), tempfile::tempdir().unwrap());
         let report = run_sync(&from.path().join("02 Second Show"), to.path(), false, false);
-        assert_eq!(
-            report.copied,
-            ["02 Second Show/001 - A.mp3", "02 Second Show/002 - B.mp3"]
-        );
+        assert_eq!(report.copied, [ALL[3], ALL[4]]);
+        // On a device that holds more, the rest is left as it is.
+        run_sync(from.path(), to.path(), false, true);
+        write(&from.path().join("02 Second Show/003 - C.mp3"), b"2c");
+        let report = run_sync(&from.path().join("02 Second Show"), to.path(), false, false);
+        assert_eq!(report.copied, ["02 Second Show/003 - C.mp3"]);
+        assert!(report.removed.is_empty());
+        assert_eq!(device_files(to.path()).len(), 6);
     }
 
     #[test]
-    fn other_music_on_the_device_is_left_alone() {
+    fn preview_says_what_a_sync_would_do() {
         let (from, to) = (output(), tempfile::tempdir().unwrap());
-        write(&to.path().join("My Music/song.mp3"), b"mine");
-        run_sync(from.path(), to.path(), false, true);
+        run_sync(from.path(), to.path(), false, false);
+        write(&from.path().join("01 First Show/004 - D.mp3"), b"1d");
+        std::fs::remove_dir_all(from.path().join("02 Second Show")).unwrap();
+        write(&from.path().join("03 Third Show/001 - A.mp3"), b"3a");
+        let preview = preview(from.path(), to.path()).unwrap();
+        let states: Vec<(&str, u32, u32, bool)> = preview
+            .folders
+            .iter()
+            .map(|f| (f.name.as_str(), f.total, f.to_copy, f.on_device))
+            .collect();
         assert_eq!(
-            std::fs::read(to.path().join("My Music/song.mp3")).unwrap(),
-            b"mine"
+            states,
+            [
+                ("01 First Show", 4, 1, true),
+                ("03 Third Show", 1, 1, false)
+            ]
         );
+        assert_eq!(preview.leaving, ["02 Second Show"]);
+        assert_eq!(preview.to_remove, 2);
     }
 
     #[test]

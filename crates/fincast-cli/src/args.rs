@@ -42,8 +42,19 @@ pub enum Command {
     Plan(PlanArgs),
     /// Download, convert to MP3, tag and name into an output folder.
     Convert(ConvertArgs),
-    /// Copy an output folder onto the device, one file at a time in play order.
+    /// Make the device hold what the output folder holds, in play order.
     Sync(SyncArgs),
+    /// Show the output folder in play order, and how the device compares.
+    #[command(visible_alias = "ls")]
+    List(ListArgs),
+    /// Change the play order: move a folder or a file to a new position.
+    #[command(name = "move", visible_alias = "mv")]
+    Move(MoveArgs),
+    /// Give a folder a new name (its number stays).
+    Rename(RenameArgs),
+    /// Delete folders or files from the output folder.
+    #[command(visible_alias = "rm")]
+    Remove(RemoveArgs),
     /// Check yt-dlp, ffmpeg, the device and the configuration.
     Doctor,
     /// Update yt-dlp: its own updater on this computer, or a rebuilt image with `--tools container`.
@@ -235,9 +246,72 @@ pub struct SyncArgs {
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Delete and re-copy device folders whose order can no longer be guaranteed by appending.
+    /// Start over: take everything fincast copied off the device and copy it
+    /// again, also replacing same-named files it did not copy itself.
     #[arg(long)]
     pub rebuild: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    /// Show the files of this folder: its number in the list, or (part of) its name.
+    #[arg(value_name = "FOLDER")]
+    pub folder: Option<String>,
+
+    /// The output directory (default: as for `convert`).
+    #[arg(short, long, value_name = "DIR")]
+    pub output: Option<PathBuf>,
+
+    /// The device's mount point to compare with (default: auto-detect).
+    #[arg(long, value_name = "DIR")]
+    pub to: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct MoveArgs {
+    /// What to move: `FOLDER` or `FOLDER/FILE`, each a number from
+    /// `fincast list` or (part of) a name.
+    #[arg(value_name = "WHAT")]
+    pub what: String,
+
+    /// The position it should play at, counted from 1.
+    #[arg(value_name = "POSITION", value_parser = clap::value_parser!(u32).range(1..))]
+    pub position: u32,
+
+    /// The output directory (default: as for `convert`).
+    #[arg(short, long, value_name = "DIR")]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct RenameArgs {
+    /// The folder: its number in `fincast list`, or (part of) its name.
+    #[arg(value_name = "FOLDER")]
+    pub folder: String,
+
+    /// The new name, without a number.
+    #[arg(value_name = "NAME")]
+    pub name: String,
+
+    /// The output directory (default: as for `convert`).
+    #[arg(short, long, value_name = "DIR")]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct RemoveArgs {
+    /// What to remove: `FOLDER` or `FOLDER/FILE`, each a number from
+    /// `fincast list` or (part of) a name.
+    #[arg(value_name = "WHAT", required = true)]
+    pub what: Vec<String>,
+
+    /// Do not ask before removing.
+    #[arg(short, long)]
+    pub yes: bool,
+
+    /// The output directory (default: as for `convert`).
+    #[arg(short, long, value_name = "DIR")]
+    pub output: Option<PathBuf>,
 }
 
 #[cfg(test)]
@@ -302,6 +376,14 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["fincast", "plan", "--json", "https://youtu.be/x"]).is_ok());
         assert!(Cli::try_parse_from(["fincast", "doctor"]).is_ok());
+        assert!(Cli::try_parse_from(["fincast", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["fincast", "ls", "2", "-o", "out", "--to", "dev"]).is_ok());
+        assert!(Cli::try_parse_from(["fincast", "move", "3", "1"]).is_ok());
+        assert!(Cli::try_parse_from(["fincast", "mv", "design/2", "1", "-o", "out"]).is_ok());
+        assert!(Cli::try_parse_from(["fincast", "move", "3", "0"]).is_err());
+        assert!(Cli::try_parse_from(["fincast", "rename", "3", "Evening talks"]).is_ok());
+        assert!(Cli::try_parse_from(["fincast", "remove", "3", "1/2", "--yes"]).is_ok());
+        assert!(Cli::try_parse_from(["fincast", "rm"]).is_err());
         assert!(Cli::try_parse_from(["fincast", "login", "youtube"]).is_ok());
         assert!(
             Cli::try_parse_from(["fincast", "login", "linkedin", "--browser", "firefox"]).is_ok()

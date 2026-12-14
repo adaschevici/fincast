@@ -219,6 +219,11 @@ if [ -s "$first" ]; then
   else
     fail "sync: the copy did not work"
   fi
+  if run "$fincast" list -o "$out" --to "$work/device" && said "is up to date"; then
+    pass "list: the folder and the copy agree"
+  else
+    fail "list: the folder and the copy do not agree"
+  fi
 else
   skip "sync (nothing was converted)"
 fi

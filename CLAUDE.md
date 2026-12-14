@@ -146,10 +146,12 @@ We standardize on MP3 for maximum compatibility and predictable size.
   to ≤ 80 chars, no trailing dots or spaces (FAT32/exFAT safe).
 - **Ordering**: podcasts default to oldest-first (`--order newest` available); playlists keep
   playlist order.
-- **Device order is filesystem order, not name order**: on FAT-formatted players the order is
-  usually the directory entry order, i.e. the order files were copied. So `fincast sync --to <mount>`
-  copies files **one at a time in sorted order** into fresh folders, and the docs mention `fatsort`
-  as a fix-up tool. Treat this as likely, not guaranteed, and verify on a real device.
+- **Device order is arrival order, not name order**: Shokz only says that file names do not
+  decide it. Other tools for the device say it plays in the order files arrived, read from their
+  timestamps; FAT players in general follow directory entry order. So `fincast sync --to <mount>`
+  writes files **one at a time in sorted order**, stamps each with a later modification time, and
+  never creates anything behind a gap (section 12). Treat this as likely, not guaranteed, and
+  verify on a real device.
 - Keep a manifest (`.fincast.json`) in each output folder with item ids, so re-runs are
   incremental and only fetch new episodes.
 
@@ -189,7 +191,9 @@ We standardize on MP3 for maximum compatibility and predictable size.
   that podcast jobs do not.
 
 ### LinkedIn video
-- Phase 1: yt-dlp's LinkedIn extractor.
+- Phase 1: yt-dlp's LinkedIn extractors: posts, and event replays (`linkedin.com/events/<id>`,
+  which need the `li_at` cookie, so `fincast login linkedin` first). Premium replays only work
+  with an account that has Premium; that is normal access, not a bypass.
 - Native phase: for **public** posts, parse the post page for the video source (progressive MP4
   or HLS manifest), download, extract the AAC audio track, transcode. Many posts need login;
   support opt-in user cookies (`--cookies <file>`), never credentials.
@@ -217,7 +221,11 @@ fincast plan <URL>...            # dry run: print the resolved plan as a table o
 fincast convert <URL>... [-o DIR] [--profile speech|music|source] [--backend auto|native|ytdlp]
                           [--order oldest|newest] [--limit N] [--since DATE]
                           [--split MIN] [--normalize] [--cover] [--cookies FILE]
-fincast sync --from DIR --to "/Volumes/SWIM PRO"   # ordered copy onto the device
+fincast sync --from DIR --to "/Volumes/SWIM PRO"   # make the device match DIR, in play order
+fincast list [FOLDER] [-o DIR] [--to DEVICE]       # the output folder in play order, device status
+fincast move WHAT POSITION                         # reorder a folder or FOLDER/FILE, renumbering
+fincast rename FOLDER NAME                         # new folder name, number kept
+fincast remove WHAT... [--yes]                     # delete folders or files from the output folder
 fincast doctor                   # versions of yt-dlp/ffmpeg, device detection, config
 fincast install-native-host      # register the extension's native messaging host
 fincast --native-messaging       # stdio JSON protocol used by the extension
@@ -328,9 +336,33 @@ Phases 0 and 1 are implemented (first version, December 2026). Decisions taken a
   bare channel link means its `/videos` tab.
 - **The manifest is the source of truth for incremental runs**: an item listed in `.fincast.json`
   is not fetched again even if its file was deleted (`--force` overrides).
-- **`sync` only appends** to an existing device folder when every new file sorts after everything
-  already there; otherwise it skips the folder unless `--rebuild` is given. Manifests and other
-  hidden files are never copied to the device.
+- **The output folder is the one place to arrange things; `sync` mirrors it** (asked for by
+  the maintainer, December 2026: a friendly way to manage the output that respects how the device orders
+  files). `fincast-cli::library` has `list`, `move`, `rename`, `remove`; `WHAT` is `FOLDER` or
+  `FOLDER/FILE`, each a position from `fincast list`, a name, part of a name, or a path. `move`
+  renumbers names (`NN `, `NNN - `) and keeps parts of a split item together; file moves and
+  removals update the manifest, where a removed item stays listed with `index` 0 and no files so
+  it is not fetched again. Anything a file manager does to the folder is equally valid.
+- **`sync` rules** (`fincast-cli::sync`):
+  - It keeps `.fincast-sync.json` in the device's top folder: the folders and files it copied,
+    in creation order, with `null` where one has left, plus the output folder it came from and
+    an `interrupted` flag that is set while a sync runs.
+  - It deletes only files listed there (name and size must match what is on the device). Names
+    from the record are validated before they are joined onto a path. Other files are never
+    removed, except same-named ones with `--rebuild`.
+  - `reconcile` decides per directory: keep the longest run that is already in play order;
+    entries that are no longer wanted leave a gap; as soon as something has to be created, cut
+    at the first gap or out-of-order entry, remove everything from there on and create the rest
+    in order. Removals run before creations.
+  - Every copied file gets a modification time later than the previous one (2 s steps, the FAT
+    resolution) and later than everything that stays; new folders get a time in the same
+    sequence, folders that only gain files keep theirs.
+  - A different output folder than last time is refused if it would remove files (`--rebuild`
+    overrides). An `interrupted` record makes the next run start over. `--rebuild` starts over.
+  - Unrecorded files that match a wanted file by name and size are taken over as already there.
+  - Manifests and other hidden files are never copied to the device.
+  - Not tried: reordering by renaming on the device instead of copying again. It would be
+    faster but depends on how each FAT driver reuses directory entries.
 - **The Action builds from source** and caches the binary until releases exist.
 - **Third-party executables live in a container; fincast runs on the host** (decided by the maintainer,
   December 2026, instead of a `fincast setup` command that downloads tools onto the host).
@@ -396,6 +428,6 @@ Phases 0 and 1 are implemented (first version, December 2026). Decisions taken a
   `docs/device-notes.md` for the user to verify on real hardware.
 - Update this file when an architectural decision changes.
 - Every archive handed to the user gets a new version: bump `version` in the workspace
-  `Cargo.toml` and name the file `fincast-<version>-source.tar.gz`. Same-named downloads get
-  renamed by the browser ("file (1).tar.gz") and the old one is unpacked by mistake;
-  `fincast --version` is how the user checks which build runs.
+  `Cargo.toml` and name the file `fincast-<version>-source.tar.gz`. Archives with the same name
+  cannot be told apart once downloaded; `fincast --version` is how the user checks which build
+  runs.
