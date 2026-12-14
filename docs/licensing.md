@@ -51,6 +51,16 @@ the corresponding source, keeping the licence texts). Decide this explicitly
 and revisit this document before fincast ever publishes an image or an
 installer that includes ffmpeg or yt-dlp.
 
+## The macOS recorder
+
+`crates/fincast-capture/helper/audiotap.swift` is part of fincast and under
+the same license. It was written for fincast and links only against Apple's
+system frameworks (Core Audio, Foundation), which ship with macOS. How it
+uses Apple's process-tap API follows Apple's documentation and two
+open-source programs that do the same: AudioCap (github.com/insidegui/AudioCap,
+BSD 2-Clause) and audiotee (github.com/makeusabrew/audiotee, MIT). Both licenses are permissive and
+compatible with fincast's; the file's header names them.
+
 ## Flagged for later phases
 
 These are the points where copyleft could creep in. None is in a distributed

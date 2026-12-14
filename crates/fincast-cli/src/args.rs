@@ -42,6 +42,10 @@ pub enum Command {
     Plan(PlanArgs),
     /// Download, convert to MP3, tag and name into an output folder.
     Convert(ConvertArgs),
+    /// Play YouTube or LinkedIn videos in fincast's own browser and record
+    /// them in real time, instead of downloading (macOS; no cookies involved).
+    /// The same as `convert --backend record`.
+    Record(ConvertArgs),
     /// Make the device hold what the output folder holds, in play order.
     Sync(SyncArgs),
     /// Show the output folder in play order, and how the device compares.
@@ -56,7 +60,7 @@ pub enum Command {
     #[command(visible_alias = "rm")]
     Remove(RemoveArgs),
     /// Check yt-dlp, ffmpeg, the device and the configuration.
-    Doctor,
+    Doctor(DoctorArgs),
     /// Update yt-dlp: its own updater on this computer, or a rebuilt image with `--tools container`.
     UpdateYtdlp,
     /// Log in to a site in a new, empty browser profile and keep that session's cookies for fincast.
@@ -96,6 +100,9 @@ pub enum BackendArg {
     Native,
     /// Only yt-dlp.
     Ytdlp,
+    /// Play the page in fincast's own browser and record its sound in real
+    /// time (macOS; YouTube and LinkedIn). Never chosen automatically.
+    Record,
 }
 
 impl From<BackendArg> for BackendChoice {
@@ -104,6 +111,7 @@ impl From<BackendArg> for BackendChoice {
             BackendArg::Auto => BackendChoice::Auto,
             BackendArg::Native => BackendChoice::Native,
             BackendArg::Ytdlp => BackendChoice::Ytdlp,
+            BackendArg::Record => BackendChoice::Record,
         }
     }
 }
@@ -165,6 +173,46 @@ pub struct SelectArgs {
     /// Do not use the logins saved by `fincast login` for this run.
     #[arg(long)]
     pub no_login: bool,
+
+    /// Recording only: the title of the one page given, so that nothing has
+    /// to be read from the site before it plays.
+    #[arg(long, value_name = "TITLE")]
+    pub title: Option<String>,
+}
+
+/// Options that only matter when recording.
+#[derive(Debug, Args)]
+pub struct RecordArgs {
+    /// Recording: this many seconds of silence end a recording.
+    #[arg(long, value_name = "SECONDS", default_value_t = 30, value_parser = clap::value_parser!(u32).range(2..))]
+    pub silence: u32,
+
+    /// Recording: stop after this many minutes at the latest.
+    #[arg(long, value_name = "MIN", default_value_t = 240, value_parser = clap::value_parser!(u32).range(1..=360))]
+    pub max_minutes: u32,
+
+    /// Recording: leave the video audible while it is recorded (by default
+    /// the recording browser is silent on the speakers).
+    #[arg(long)]
+    pub listen: bool,
+
+    /// Recording: the browser to play in, as for `fincast login`.
+    #[arg(long, value_name = "NAME|PATH")]
+    pub browser: Option<String>,
+
+    /// Recording: play in a new, empty browser profile that is deleted
+    /// afterwards, instead of the profile fincast keeps. Sign in inside the
+    /// window when the page asks.
+    #[arg(long)]
+    pub fresh_profile: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Also play a short test tone and check that fincast can record it
+    /// (macOS asks for the permission the first time).
+    #[arg(long)]
+    pub record_test: bool,
 }
 
 #[derive(Debug, Args)]
@@ -183,13 +231,23 @@ pub struct LoginArgs {
     /// site has moved it). Only the site's own cookies are kept either way.
     #[arg(long, value_name = "URL")]
     pub start_url: Option<String>,
+
+    /// Log in inside the browser profile that `fincast record` plays videos
+    /// in, and keep the login there. No cookies are copied out for yt-dlp.
+    #[arg(long)]
+    pub record: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct LogoutArgs {
-    /// The site to forget (default: all of them).
+    /// The site to forget (default: all of them, and the recording profile).
     #[arg(value_enum)]
     pub site: Option<Site>,
+
+    /// Delete the browser profile kept for `fincast record`, with every
+    /// login in it.
+    #[arg(long)]
+    pub recording: bool,
 }
 
 #[derive(Debug, Args)]
@@ -230,6 +288,9 @@ pub struct ConvertArgs {
     /// Convert items again even if the folder's manifest already lists them.
     #[arg(long)]
     pub force: bool,
+
+    #[command(flatten)]
+    pub record: RecordArgs,
 }
 
 #[derive(Debug, Args)]
@@ -396,6 +457,40 @@ mod tests {
         assert_eq!(cli.tools, Some(ToolsMode::Container));
         let cli = Cli::try_parse_from(["fincast", "--tools", "host", "doctor"]).unwrap();
         assert_eq!(cli.tools, Some(ToolsMode::Host));
+        assert!(Cli::try_parse_from(["fincast", "doctor", "--record-test"]).is_ok());
+        let cli = Cli::try_parse_from([
+            "fincast",
+            "record",
+            "https://www.linkedin.com/events/1/",
+            "--title",
+            "Part 1",
+            "--collection",
+            "Design Talks",
+            "--silence",
+            "60",
+            "--max-minutes",
+            "90",
+            "--listen",
+            "--fresh-profile",
+            "--browser",
+            "firefox",
+        ])
+        .unwrap();
+        let Command::Record(args) = cli.command else {
+            panic!("expected record")
+        };
+        assert_eq!(args.select.title.as_deref(), Some("Part 1"));
+        assert_eq!((args.record.silence, args.record.max_minutes), (60, 90));
+        assert!(args.record.listen && args.record.fresh_profile);
+        let cli = Cli::try_parse_from(["fincast", "convert", "u", "--backend", "record"]).unwrap();
+        let Command::Convert(args) = cli.command else {
+            panic!("expected convert")
+        };
+        assert_eq!(args.select.backend, BackendArg::Record);
+        assert_eq!((args.record.silence, args.record.max_minutes), (30, 240));
+        assert!(Cli::try_parse_from(["fincast", "record", "u", "--silence", "1"]).is_err());
+        assert!(Cli::try_parse_from(["fincast", "login", "linkedin", "--record"]).is_ok());
+        assert!(Cli::try_parse_from(["fincast", "logout", "--recording"]).is_ok());
         assert!(Cli::try_parse_from(["fincast", "convert", "u", "--split", "0"]).is_err());
         assert!(Cli::try_parse_from(["fincast", "convert", "u", "--profile", "flac"]).is_err());
     }

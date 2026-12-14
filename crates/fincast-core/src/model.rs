@@ -56,6 +56,8 @@ pub enum BackendKind {
     /// The external yt-dlp program.
     #[serde(rename = "ytdlp")]
     YtDlp,
+    /// Recorded in real time while the page played in a browser.
+    Record,
 }
 
 impl fmt::Display for BackendKind {
@@ -63,6 +65,7 @@ impl fmt::Display for BackendKind {
         f.write_str(match self {
             BackendKind::Native => "native",
             BackendKind::YtDlp => "yt-dlp",
+            BackendKind::Record => "recording",
         })
     }
 }

@@ -17,14 +17,19 @@ pub enum BackendChoice {
     Native,
     /// Only yt-dlp.
     Ytdlp,
+    /// Only recording: play the page in a browser and record its sound.
+    Record,
 }
 
 impl BackendChoice {
+    /// Recording takes real time and a person at the computer, so it is never
+    /// picked automatically: `auto` leaves it out.
     fn admits(self, backend: BackendKind) -> bool {
         match self {
-            BackendChoice::Auto => true,
+            BackendChoice::Auto => backend != BackendKind::Record,
             BackendChoice::Native => backend == BackendKind::Native,
             BackendChoice::Ytdlp => backend == BackendKind::YtDlp,
+            BackendChoice::Record => backend == BackendKind::Record,
         }
     }
 }
@@ -35,6 +40,7 @@ impl fmt::Display for BackendChoice {
             BackendChoice::Auto => "auto",
             BackendChoice::Native => "native",
             BackendChoice::Ytdlp => "ytdlp",
+            BackendChoice::Record => "record",
         })
     }
 }
@@ -47,8 +53,9 @@ impl FromStr for BackendChoice {
             "auto" => Ok(BackendChoice::Auto),
             "native" => Ok(BackendChoice::Native),
             "ytdlp" | "yt-dlp" => Ok(BackendChoice::Ytdlp),
+            "record" => Ok(BackendChoice::Record),
             other => Err(Error::Invalid(format!(
-                "unknown backend '{other}' (expected auto, native or ytdlp)"
+                "unknown backend '{other}' (expected auto, native, ytdlp or record)"
             ))),
         }
     }
@@ -101,6 +108,7 @@ impl Router {
             BackendChoice::Native => {
                 " (native backends arrive in later versions; use --backend auto or ytdlp)"
             }
+            BackendChoice::Record => " (recording is not available on this computer)",
             _ => "",
         };
         Unsupported::NotYet(format!(
@@ -163,6 +171,7 @@ fn rank(backend: BackendKind) -> u8 {
     match backend {
         BackendKind::Native => 0,
         BackendKind::YtDlp => 1,
+        BackendKind::Record => 2,
     }
 }
 
@@ -293,6 +302,32 @@ mod tests {
             assert_eq!(router.acquire(&item()).await.unwrap_err(), error);
             assert_eq!(ytdlp_calls.get(), 0, "must not route around {error}");
         }
+    }
+
+    #[tokio::test]
+    async fn recording_is_never_picked_automatically() {
+        // Even when everything else fails, `auto` does not start a recording.
+        let (ytdlp, _) = fake(BackendKind::YtDlp, Err(broken()));
+        let (record, record_calls) = fake(BackendKind::Record, Ok(()));
+        let router = Router::new(BackendChoice::Auto)
+            .with_acquirer(record)
+            .with_acquirer(ytdlp);
+        assert_eq!(router.acquire(&item()).await.unwrap_err(), broken());
+        assert_eq!(record_calls.get(), 0);
+
+        // Asked for by name, it is the only backend used.
+        let (ytdlp, ytdlp_calls) = fake(BackendKind::YtDlp, Ok(()));
+        let (record, record_calls) = fake(BackendKind::Record, Ok(()));
+        let router = Router::new(BackendChoice::Record)
+            .with_acquirer(ytdlp)
+            .with_acquirer(record);
+        let (_, backend) = router.acquire(&item()).await.unwrap();
+        assert_eq!(backend, BackendKind::Record);
+        assert_eq!((ytdlp_calls.get(), record_calls.get()), (0, 1));
+        assert_eq!(
+            "record".parse::<BackendChoice>().unwrap(),
+            BackendChoice::Record
+        );
     }
 
     #[tokio::test]

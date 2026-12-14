@@ -13,6 +13,7 @@ mod login;
 mod outcome;
 mod plan;
 mod progress;
+mod record;
 mod sink;
 mod sync;
 
@@ -45,12 +46,22 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
     match cli.command {
         Command::Plan(args) => plan::run(args, &config).await,
         Command::Convert(args) => convert::run(args, &config).await,
+        Command::Record(mut args) => {
+            match args.select.backend {
+                args::BackendArg::Auto | args::BackendArg::Record => {}
+                _ => anyhow::bail!(
+                    "`fincast record` always records; use `fincast convert` to pick another backend"
+                ),
+            }
+            args.select.backend = args::BackendArg::Record;
+            convert::run(args, &config).await
+        }
         Command::Sync(args) => sync::run(args, &config),
         Command::List(args) => library::list(&args, &config),
         Command::Move(args) => library::move_to(&args, &config),
         Command::Rename(args) => library::rename(&args, &config),
         Command::Remove(args) => library::remove(&args, &config),
-        Command::Doctor => doctor::run(&config).await,
+        Command::Doctor(args) => doctor::run(&args, &config).await,
         Command::UpdateYtdlp => doctor::update_ytdlp(&config).await,
         Command::Login(args) => login::run(&args, &config),
         Command::Logout(args) => login::logout(&args),

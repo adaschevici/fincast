@@ -53,6 +53,38 @@ Things worth trying, one at a time:
 If YouTube answers that it wants a sign-in, that is YouTube, not a bug:
 see [login.md](login.md).
 
+## Recording (on the Mac)
+
+`fincast record` plays a video in a browser and records it instead of
+downloading it ([record.md](record.md)). None of the part that talks to macOS
+has been run yet, so these are worth doing in order, stopping at the first one
+that goes wrong:
+
+```
+fincast doctor
+```
+
+Look for `[ok]    recording: ready on macOS ...`. If it says the recorder
+could not be built, that line is the thing to report.
+
+```
+fincast doctor --record-test
+```
+
+A test tone plays for five seconds, silently. macOS should ask once whether
+your terminal app may record the computer's sound. Expect
+`[ok]    recording test: ... seconds of the tone were recorded`.
+
+```
+fincast login linkedin --record
+fincast --tools container record "https://www.linkedin.com/events/<id>/" --title "A title" --collection "Test"
+```
+
+Things to notice: whether the video starts by itself or needs one click on
+play; whether you hear it (you should not); whether playing something in
+another program at the same time ends up in the MP3 (it should not); and
+whether the MP3 starts and ends where the video does.
+
 ## When something fails
 
 - **Step 1**: `which fincast` and `fincast --version` show which binary runs.
@@ -72,5 +104,6 @@ Send the whole output when reporting a failure; it contains no secrets.
 - The headphones themselves: [device-notes.md](device-notes.md) lists what to
   check on the real device (play order above all).
 - The separate login: [login.md](login.md) has its own short checklist.
+- Recording: [record.md](record.md) lists what is still untried on a Mac.
 - For developers: `cargo test --workspace` runs the offline test suite, and
   `FINCAST_REQUIRE_FFMPEG=1` makes missing ffmpeg a failure instead of a skip.

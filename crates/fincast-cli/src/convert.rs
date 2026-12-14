@@ -1,6 +1,7 @@
 //! `fincast convert`: the full pipeline, one item at a time, in play order.
 
 use std::path::Path;
+use std::time::Duration;
 
 use fincast_core::ordering::arrange;
 use fincast_core::pipeline::{DeviceNamer, Id3v23Tagger};
@@ -14,6 +15,7 @@ use crate::config::Config;
 use crate::context::{COOKIES_PREFIX, Session, arrange_options, collect_urls, now_unix};
 use crate::outcome::Outcome;
 use crate::progress::Progress;
+use crate::record::RecordSetup;
 use crate::sink::{DirSink, open_folder, save_manifest};
 
 /// Settings that apply to every URL of one run.
@@ -46,10 +48,28 @@ pub async fn run(args: ConvertArgs, config: &Config) -> anyhow::Result<Outcome> 
         );
     }
     let output = args.output.clone().unwrap_or_else(|| config.output_dir());
-    let session = Session::new(config, &args.select)?;
+    let progress = Progress::new();
+    let recording = RecordSetup {
+        silence: Duration::from_secs(u64::from(args.record.silence)),
+        max_length: Duration::from_secs(u64::from(args.record.max_minutes) * 60),
+        listen: args.record.listen,
+        browser: args
+            .record
+            .browser
+            .clone()
+            .or_else(|| config.browser.clone()),
+        fresh_profile: args.record.fresh_profile,
+        progress: progress.clone(),
+    };
+    let session = match Session::new(config, &args.select, Some(recording)) {
+        Ok(session) => session,
+        Err(error) => {
+            progress.finish();
+            return Err(error);
+        }
+    };
     let transcoder = session.tools.ffmpeg_in(session.work.path());
     let sink = DirSink::new(&output);
-    let progress = Progress::new();
     let job = Job {
         session: &session,
         transcoder: &transcoder,

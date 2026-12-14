@@ -18,6 +18,7 @@ anyhow.workspace = true
 async-trait.workspace = true
 clap.workspace = true
 fincast-audio.workspace = true
+fincast-capture.workspace = true
 fincast-core.workspace = true
 fincast-sources.workspace = true
 fincast-ytdlp.workspace = true
@@ -36,6 +37,8 @@ rusqlite.workspace = true
 
 [dev-dependencies]
 id3.workspace = true
+# The stand-in recorder of tests/record.rs speaks the real recorder's protocol.
+fincast-capture.workspace = true
 
 [lints]
 workspace = true

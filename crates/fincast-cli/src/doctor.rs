@@ -4,13 +4,16 @@ use std::path::Path;
 
 use anyhow::Context;
 use fincast_audio::{FFMPEG_INSTALL_HINT, MP3_ENCODER};
+use fincast_capture::helper;
 use fincast_core::Date;
 use tempfile::TempDir;
 
+use crate::args::DoctorArgs;
 use crate::config::{Config, config_path};
 use crate::context::{Tools, today};
 use crate::device;
 use crate::outcome::Outcome;
+use crate::record;
 
 /// yt-dlp older than this gets a warning: sites change faster than that.
 const YTDLP_MAX_AGE_DAYS: i64 = 90;
@@ -62,7 +65,81 @@ fn deno_version(output: &str) -> Option<String> {
     }
 }
 
-pub async fn run(config: &Config) -> anyhow::Result<Outcome> {
+/// The macOS version, from the system's own `sw_vers`.
+fn macos_version() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let output = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!version.is_empty()).then_some(version)
+}
+
+/// Whether `fincast record` can work here: `Ok` with what is in place,
+/// `Err` with what is missing. Recording is optional, so neither is a problem.
+fn recording_status(
+    named_helper: bool,
+    built_in: bool,
+    build_note: &str,
+    macos: Option<&str>,
+) -> Result<String, String> {
+    let (major, minor) = helper::MIN_MACOS;
+    if named_helper {
+        return Ok(format!("uses the recorder named by {}", helper::ENV));
+    }
+    if !built_in {
+        return Err(format!("not in this build ({build_note})"));
+    }
+    match macos {
+        Some(version) if helper::macos_can_record(version) == Some(false) => Err(format!(
+            "needs macOS {major}.{minor} or later; this is macOS {version}"
+        )),
+        Some(version) => Ok(format!("ready on macOS {version}")),
+        None => Ok("ready".to_owned()),
+    }
+}
+
+/// `fincast doctor --record-test`. Returns whether it worked.
+fn record_test() -> bool {
+    println!(
+        "Recording test: a 5 second test tone plays now. You should not hear it, because what \
+         fincast records is silent on the speakers. macOS may ask for permission the first time."
+    );
+    match record::self_test() {
+        Ok(heard) if heard.as_secs_f64() >= 1.0 => {
+            println!(
+                "[ok]    recording test: {:.1} of 5 seconds of the tone were recorded",
+                heard.as_secs_f64()
+            );
+            true
+        }
+        Ok(heard) => {
+            println!(
+                "[error] recording test: only {:.1} seconds of the tone were recorded",
+                heard.as_secs_f64()
+            );
+            false
+        }
+        Err(error) => {
+            println!("[error] recording test: {error:#}");
+            println!(
+                "        If nothing was heard: open System Settings > Privacy & Security > Screen & \
+                 System Audio Recording, and under \"System Audio Recording Only\" allow the \
+                 terminal app you run fincast from. Then quit and reopen that terminal and run \
+                 this test again."
+            );
+            false
+        }
+    }
+}
+
+pub async fn run(args: &DoctorArgs, config: &Config) -> anyhow::Result<Outcome> {
     let tools = Tools::locate(config);
     let scratch =
         TempDir::with_prefix("fincast-doctor-").context("could not create a scratch directory")?;
@@ -193,6 +270,36 @@ pub async fn run(config: &Config) -> anyhow::Result<Outcome> {
         }
     );
 
+    let named_helper = std::env::var_os(helper::ENV).is_some_and(|value| !value.is_empty());
+    let recording = recording_status(
+        named_helper,
+        helper::is_built_in(),
+        helper::build_note(),
+        macos_version().as_deref(),
+    );
+    match &recording {
+        Ok(state) => println!(
+            "[ok]    recording: {state} (`fincast record URL`; `fincast doctor --record-test` tries it)"
+        ),
+        Err(missing) => println!("[info]  recording: {missing}"),
+    }
+    match record::kept_profiles().as_slice() {
+        [] => {
+            if recording.is_ok() {
+                println!(
+                    "[info]  recording profile: none yet (`fincast login linkedin --record` signs in there)"
+                );
+            }
+        }
+        profiles => println!(
+            "[info]  recording profile: kept for {} (`fincast logout --recording` deletes it)",
+            profiles.join(", ")
+        ),
+    }
+    if args.record_test && !record_test() {
+        problems += 1;
+    }
+
     if problems > 0 {
         println!("{problems} problem(s) found.");
         if tools.container.is_none() {
@@ -271,6 +378,23 @@ mod tests {
         );
         assert_eq!(deno_version("node v24.1.0\n"), None);
         assert_eq!(deno_version(""), None);
+    }
+
+    #[test]
+    fn says_whether_recording_can_work() {
+        let ready = recording_status(false, true, "", Some("15.1")).unwrap();
+        assert_eq!(ready, "ready on macOS 15.1");
+        let old = recording_status(false, true, "", Some("13.6.1")).unwrap_err();
+        assert!(
+            old.contains("needs macOS 14.2 or later; this is macOS 13.6.1"),
+            "{old}"
+        );
+        let linux = recording_status(false, false, "recording is only built on macOS", None);
+        assert_eq!(
+            linux.unwrap_err(),
+            "not in this build (recording is only built on macOS)"
+        );
+        assert!(recording_status(true, false, "x", None).is_ok());
     }
 
     #[test]

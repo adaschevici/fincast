@@ -31,6 +31,22 @@ fincast logout youtube                                      # removes it (logout
 fincast doctor                                              # lists saved logins
 ```
 
+### Without handing cookies to a download tool at all
+
+A download made with your account's cookies is still something a site can
+notice and hold against the account. On a Mac there is a route with no cookies
+in it: `fincast record` plays the video in a browser and records it
+([record.md](record.md)). Its login is separate from the one above:
+
+```
+fincast login linkedin --record     # sign in inside the profile videos are played in
+fincast logout --recording          # delete that profile again
+```
+
+With `--record` nothing is read from the browser and no cookie file is
+written; the login simply stays in a browser profile that only fincast uses.
+`fincast logout` on its own removes both kinds of login.
+
 ## What this protects
 
 - **Your everyday browser is never read.** fincast does not open your normal

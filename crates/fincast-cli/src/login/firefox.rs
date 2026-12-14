@@ -11,7 +11,7 @@ use super::BrowserSession;
 use super::cookies::Cookie;
 
 /// Keeps a brand-new profile from opening welcome pages and asking questions.
-const USER_JS: &str = r#"// Written by `fincast login` for a temporary profile.
+pub(crate) const USER_JS: &str = r#"// Written by fincast for a profile only fincast uses.
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.aboutwelcome.enabled", false);
 user_pref("browser.startup.homepage_override.mstone", "ignore");

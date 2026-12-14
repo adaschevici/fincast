@@ -11,7 +11,7 @@ use crate::outcome::Outcome;
 pub async fn run(args: PlanArgs, config: &Config) -> anyhow::Result<Outcome> {
     let urls = collect_urls(&args.select)?;
     let options = arrange_options(&args.select)?;
-    let session = Session::new(config, &args.select)?;
+    let session = Session::new(config, &args.select, None)?;
 
     let mut outcome = Outcome::default();
     let mut plans = Vec::new();

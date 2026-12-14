@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use indicatif::{ProgressBar, ProgressStyle};
 
-/// Reports what is happening to one item.
+/// Reports what is happening to one item. Copies share the one spinner.
+#[derive(Clone)]
 pub struct Progress {
     spinner: Option<ProgressBar>,
 }

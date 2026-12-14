@@ -10,13 +10,13 @@
 //! cookies from a browser.
 
 #[cfg(unix)]
-mod browser;
+pub(crate) mod browser;
 #[cfg(unix)]
 mod chromium;
 #[cfg(unix)]
 mod cookies;
 #[cfg(unix)]
-mod firefox;
+pub(crate) mod firefox;
 
 use std::path::PathBuf;
 
@@ -79,9 +79,12 @@ pub fn saved() -> Vec<(Site, PathBuf)> {
 }
 
 pub fn logout(args: &LogoutArgs) -> anyhow::Result<Outcome> {
-    let sites: Vec<Site> = match args.site {
-        Some(site) => vec![site],
-        None => Site::ALL.to_vec(),
+    // `--recording` alone forgets only the recording profile; no site and
+    // no flag forgets everything.
+    let sites: Vec<Site> = match (args.site, args.recording) {
+        (Some(site), _) => vec![site],
+        (None, true) => Vec::new(),
+        (None, false) => Site::ALL.to_vec(),
     };
     for site in sites {
         match file_for(site) {
@@ -99,6 +102,17 @@ pub fn logout(args: &LogoutArgs) -> anyhow::Result<Outcome> {
             _ => println!("No {} login was saved.", site.label()),
         }
     }
+    if args.recording || args.site.is_none() {
+        if crate::record::forget_profiles()? {
+            println!(
+                "Removed the browser profile fincast kept for recording, with every login in it. \
+                 Those sessions still exist on the sites' side until they expire; end them in \
+                 each account's security settings if you want them gone now."
+            );
+        } else {
+            println!("No recording profile was kept.");
+        }
+    }
     Ok(Outcome {
         succeeded: 1,
         ..Outcome::default()
@@ -108,7 +122,13 @@ pub fn logout(args: &LogoutArgs) -> anyhow::Result<Outcome> {
 #[cfg(not(unix))]
 pub fn run(args: &LoginArgs, config: &Config) -> anyhow::Result<Outcome> {
     // Nothing to choose here yet; the settings are read on other systems.
-    let _ = (args.site, &args.browser, &args.start_url, &config.browser);
+    let _ = (
+        args.site,
+        &args.browser,
+        &args.start_url,
+        args.record,
+        &config.browser,
+    );
     anyhow::bail!(
         "`fincast login` is not available on Windows yet. Log in to the site in a private browser \
          window, export its cookies as cookies.txt, close the window and pass --cookies FILE."
@@ -281,9 +301,49 @@ mod unix {
         }
     }
 
+    /// `fincast login SITE --record`: sign in inside the profile that
+    /// `fincast record` plays videos in. Nothing is read from that profile
+    /// and nothing is copied out of it.
+    fn sign_in_for_recording(
+        args: &LoginArgs,
+        config: &Config,
+        spec: &Spec,
+    ) -> anyhow::Result<Outcome> {
+        let site = args.site;
+        let browser = browser::find(args.browser.as_deref().or(config.browser.as_deref()))?;
+        let profile = crate::record::profile_for(&browser)?;
+        println!(
+            "Opening {} with the profile fincast keeps for recording. The profile you normally \
+             use is not touched, and no cookies are copied out of this one.",
+            browser.name
+        );
+        println!("It opens {}", spec.login_url);
+        println!("1. Log in to {} in the window that opens.", site.label());
+        println!("2. Come back here and press Enter. fincast then closes that window.");
+        let mut child = crate::record::launch(&browser, &profile, &spec.login_url)?;
+        print!("Press Enter when you are logged in: ");
+        std::io::stdout().flush().ok();
+        let mut answer = String::new();
+        let _ = std::io::stdin().read_line(&mut answer);
+        terminate(&mut child);
+        println!(
+            "The login stays in {} until `fincast logout --recording`. `fincast record URL` \
+             plays {} links there, signed in.",
+            profile.display(),
+            site.label()
+        );
+        Ok(Outcome {
+            succeeded: 1,
+            ..Outcome::default()
+        })
+    }
+
     pub fn run(args: &LoginArgs, config: &Config) -> anyhow::Result<Outcome> {
         let site = args.site;
         let spec = spec_for(site, args.start_url.as_deref());
+        if args.record {
+            return sign_in_for_recording(args, config, &spec);
+        }
         let Some(file) = file_for(site) else {
             bail!("there is no configuration directory on this system to keep the login in");
         };

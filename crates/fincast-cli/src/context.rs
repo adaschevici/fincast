@@ -20,6 +20,7 @@ use crate::args::SelectArgs;
 use crate::config::{Config, ToolsMode};
 use crate::container::Engine;
 use crate::login;
+use crate::record::{RecordResolver, RecordSetup, Recorder};
 
 /// Cookies copies inside the scratch directory (container mode) start with this.
 pub const COOKIES_PREFIX: &str = "cookies";
@@ -182,9 +183,29 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(config: &Config, select: &SelectArgs) -> anyhow::Result<Session> {
+    /// `recording` carries the settings for `--backend record`; without it
+    /// (as for `plan`) links can be resolved for recording but not recorded.
+    pub fn new(
+        config: &Config,
+        select: &SelectArgs,
+        recording: Option<RecordSetup>,
+    ) -> anyhow::Result<Session> {
         let tools = Tools::locate(config);
+        let choice: BackendChoice = select.backend.into();
         let cookies = Cookies::load(select.cookies.clone())?;
+        if choice == BackendChoice::Record {
+            if cookies.is_set() {
+                bail!(
+                    "recording never uses cookies: leave out --cookies (and FINCAST_COOKIES). The \
+                     video plays in fincast's own browser; sign in there when the page asks"
+                );
+            }
+            if select.title.is_some() && collect_urls(select)?.len() != 1 {
+                bail!("--title names one page: give exactly one link with it");
+            }
+        } else if select.title.is_some() {
+            bail!("--title is for recording (`fincast record URL --title ...`)");
+        }
         if cookies.is_set() {
             tracing::info!("using the cookies you provided");
         }
@@ -194,7 +215,8 @@ impl Session {
         // Logins made with `fincast login` apply to their own site's links
         // only, and not at all when cookies were given explicitly.
         let mut site_cookies: Vec<(Vec<String>, PathBuf)> = Vec::new();
-        if cookies_path.is_none() && !select.no_login {
+        // Recording plays the page in a browser instead: no cookie files at all.
+        if cookies_path.is_none() && !select.no_login && choice != BackendChoice::Record {
             for (site, file) in login::saved() {
                 tracing::info!("using your fincast login for {} links", site.label());
                 site_cookies.push((site.url_hosts(), file));
@@ -215,9 +237,18 @@ impl Session {
                 .with_cookies(cookies_path.clone())
                 .with_site_cookies(site_cookies.clone())
         };
-        let router = Router::new(select.backend.into())
+        let mut router = Router::new(choice)
             .with_resolver(Box::new(ytdlp()))
             .with_acquirer(Box::new(ytdlp()));
+        if choice == BackendChoice::Record {
+            // Titles are read from the public page, by a yt-dlp without cookies.
+            let plain = tools.ytdlp_in(work.path());
+            router =
+                router.with_resolver(Box::new(RecordResolver::new(plain, select.title.clone())));
+            if let Some(setup) = recording {
+                router = router.with_acquirer(Box::new(Recorder::prepare(setup, work.path())?));
+            }
+        }
         // FINCAST_ITUNES_URL points tests at a local stand-in for Apple's lookup API.
         let itunes_url =
             std::env::var("FINCAST_ITUNES_URL").unwrap_or_else(|_| ITUNES_BASE_URL.to_owned());

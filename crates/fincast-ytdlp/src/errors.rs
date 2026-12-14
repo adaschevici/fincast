@@ -41,7 +41,9 @@ pub fn map_failure(stderr: &str) -> Error {
         return Error::AuthRequired(format!(
             "the site asked this network to sign in to prove it is not a bot. fincast does not \
              work around bot checks: run it from your own computer, or opt in to your own \
-             cookies with --cookies FILE or a separate login made with `fincast login` ({detail})"
+             cookies with --cookies FILE or a separate login made with `fincast login`. On a Mac, \
+             `fincast record` plays the video in a browser and records it instead, with no \
+             cookies involved ({detail})"
         ));
     }
     if has(&[
@@ -60,8 +62,9 @@ pub fn map_failure(stderr: &str) -> Error {
     ]) {
         return Error::AuthRequired(format!(
             "this item needs a signed-in account. If your own account can play it, pass your \
-             cookies with --cookies FILE or make a separate login with `fincast login`; fincast \
-             will not bypass the restriction ({detail})"
+             cookies with --cookies FILE or make a separate login with `fincast login`. On a Mac, \
+             `fincast record` plays it in a browser where you are signed in and records it \
+             instead, with no cookies involved. fincast will not bypass the restriction ({detail})"
         ));
     }
     if has(&["unsupported url"]) {

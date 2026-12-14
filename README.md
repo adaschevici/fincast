@@ -21,9 +21,11 @@ fincast is for personal offline listening of content you have the right to
 access. It **never circumvents DRM** and never works around sign-in walls or
 bot checks. See [What it will not do](#what-it-will-not-do).
 
-> **Status: first version (0.1).** The command line tool and the GitHub Action
+> **Status: first version (0.2).** The command line tool and the GitHub Action
 > work by driving `yt-dlp` and `ffmpeg`, either installed on your computer or
-> kept in a container. Native Rust backends and the
+> kept in a container. On a Mac, `fincast record` can play a video in a browser
+> and record it instead of downloading it (a prototype, see
+> [docs/record.md](docs/record.md)). Native Rust backends and the
 > browser extension come next; see the roadmap in [CLAUDE.md](CLAUDE.md).
 
 ## What you get
@@ -103,6 +105,7 @@ of MP3 folders.
 ```
 fincast plan <URL>...        # dry run: show what would be converted, in play order
 fincast convert <URL>...     # download, convert, tag and name
+fincast record <URL>...      # macOS: play the video in a browser and record it instead
 fincast sync                 # make the device match the output folder, in play order
 fincast list                 # the output folder in play order, and how the device compares
 fincast move 3 1             # folder 3 plays first (renumbers the names)
@@ -111,6 +114,7 @@ fincast doctor               # check tools, device and configuration
 fincast update-ytdlp         # update yt-dlp (with --tools container: rebuild the image)
 fincast login youtube        # a separate login just for fincast (also: linkedin)
 fincast logout youtube       # remove it again
+fincast login linkedin --record   # sign in inside the browser profile that `record` plays in
 ```
 
 ### Supported links
@@ -143,7 +147,7 @@ fincast logout youtube       # remove it again
 | `--cookies FILE` | Opt in to **your own** cookies for content your account can already see. |
 | `--no-login` | Do not use the logins saved by `fincast login` for this run. |
 | `--force` | Convert again even if the folder's manifest already lists the item. |
-| `--backend auto\|native\|ytdlp` | Which backend to use. Only yt-dlp exists so far; `auto` picks it. |
+| `--backend auto\|native\|ytdlp\|record` | Which backend to use. `auto` picks yt-dlp (native ones do not exist yet). `record` plays the video in a browser and records it; it is never picked automatically. |
 
 Exit codes: `0` everything worked, `2` some items failed, `3` nothing could be
 converted because it is protected or unsupported, `1` any other error.
@@ -200,6 +204,23 @@ normally browse with is not available to yt-dlp or any other tool fincast
 runs. The login is used for that site's links only. Details and limits:
 [docs/login.md](docs/login.md).
 
+### Recording instead of downloading (macOS)
+
+```
+fincast doctor --record-test
+fincast login linkedin --record
+fincast record "https://www.linkedin.com/events/1234567890123456789/" --title "The talk" --collection "Talks"
+```
+
+`fincast record` opens the video in a browser of its own (a separate instance
+on a profile only fincast uses), lets it play, and records what that browser
+sends to the speakers. No cookies are copied and nothing is attached to the
+browser, so to the site it is someone watching the video. It takes as long as
+the video is, and it needs macOS 14.2 or later. The download path stays as it
+is; recording is only used when you ask for it. Everything else, including
+what it cannot do and what is still untested, is in
+[docs/record.md](docs/record.md).
+
 ## GitHub Action
 
 fincast can run on GitHub's servers and give you the MP3 folders as a
@@ -238,8 +259,9 @@ get around it.
   Your own login is supported, opt-in, for content your account can already
   play: a separate one made with `fincast login`, or a cookies file you pass.
   Cookies are never logged, and fincast never reads your browser's own profile.
-- YouTube's and LinkedIn's terms restrict downloading. Use fincast only for
-  content you are allowed to keep a personal offline copy of.
+- YouTube's and LinkedIn's terms restrict downloading, and copying in general,
+  which includes recording. Use fincast only for content you are allowed to
+  keep a personal offline copy of.
 
 ## Configuration
 
@@ -248,7 +270,7 @@ Optional `config.toml` (its location is shown by `fincast doctor`):
 ```toml
 profile = "speech"          # default --profile
 tools = "container"         # run yt-dlp, ffmpeg and Deno in a container (default "host")
-browser = "firefox"         # browser for `fincast login` (default: first one found)
+browser = "firefox"         # browser for `fincast login` and `fincast record` (default: first one found)
 output = "/Users/me/Swim"   # default output directory
 yt_dlp = "/opt/bin/yt-dlp"  # tool paths for "host", if not on PATH
 ffmpeg = "/opt/bin/ffmpeg"

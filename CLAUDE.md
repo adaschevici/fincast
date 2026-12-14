@@ -33,7 +33,9 @@ permanent fallback backend even after native backends exist.
   personal offline listening of content the user has the right to access. Do not add features
   whose main purpose is evading rate limits, bot checks, or access controls (proxy rotation,
   CAPTCHA solving, account farming). Supporting the user's **own** cookies for content their
-  account can already see is acceptable, documented as opt-in.
+  account can already see is acceptable, documented as opt-in. So is recording a video while it
+  plays in the user's own signed-in browser (`fincast record`), as long as nothing drives or
+  disguises that browser; the docs must say that the terms restrict copying either way.
 - **Never log or commit secrets** (cookies, tokens, PATs). In GitHub Actions, secrets come from
   `secrets.*` and must never be echoed.
 - **Keep `fincast-core` WASM-compatible.** CI must run
@@ -55,6 +57,7 @@ fincast/
 │   ├── fincast-sources/         # native resolvers per platform (feature-gated: podcast, youtube, linkedin)
 │   ├── fincast-audio/           # decode / encode / tag (feature `native-encoder`, `wasm-encoder`)
 │   ├── fincast-ytdlp/           # backend that shells out to yt-dlp + ffmpeg (native only)
+│   ├── fincast-capture/         # recording backend: Swift helper (macOS process taps) + protocol, WAV, start/stop logic
 │   ├── fincast-cli/             # clap binary; also the native-messaging host
 │   └── fincast-wasm/            # wasm-bindgen glue exported to the extension
 ├── extension/                    # MV3 extension: TypeScript UI + service worker, loads fincast-wasm pkg
@@ -185,7 +188,8 @@ We standardize on MP3 for maximum compatibility and predictable size.
   (itag 140) so the native decoder can handle it. Expect ongoing breakage (signature/`n`-parameter
   changes, PO tokens), so keep yt-dlp fallback forever.
 - Members-only, paid, age-gated or DRM content: unsupported unless the user's own cookies grant
-  normal access; never bypass.
+  normal access, or the user records it while it plays for their signed-in account
+  (`fincast record`); never bypass. DRM content is refused for recording as well.
 - GitHub-hosted runner IPs are often met with "Sign in to confirm you're not a bot". Document that
   YouTube jobs in Actions may need the user's cookies as a secret, or a self-hosted runner, and
   that podcast jobs do not.
@@ -201,6 +205,8 @@ We standardize on MP3 for maximum compatibility and predictable size.
   or HLS manifest), download, extract the AAC audio track, transcode. Many posts need login;
   support opt-in user cookies (`--cookies <file>`), never credentials.
 - Title fallback: post author + first line of the post text + date.
+- Recording (`fincast record`, macOS) is the route that involves no cookies; see section 12 and
+  `docs/record.md`.
 
 ## 7. Audio implementation notes
 
@@ -221,20 +227,23 @@ We standardize on MP3 for maximum compatibility and predictable size.
 
 ```
 fincast plan <URL>...            # dry run: print the resolved plan as a table or --json
-fincast convert <URL>... [-o DIR] [--profile speech|music|source] [--backend auto|native|ytdlp]
+fincast convert <URL>... [-o DIR] [--profile speech|music|source] [--backend auto|native|ytdlp|record]
                           [--order oldest|newest] [--limit N] [--since DATE]
                           [--split MIN] [--normalize] [--cover] [--cookies FILE]
+fincast record <URL>... [--title TITLE] [--silence SECONDS] [--max-minutes MIN] [--listen]
+                          [--browser NAME|PATH] [--fresh-profile]   # = convert --backend record
 fincast sync --from DIR --to "/Volumes/SWIM PRO"   # make the device match DIR, in play order
 fincast list [FOLDER] [-o DIR] [--to DEVICE]       # the output folder in play order, device status
 fincast move WHAT POSITION                         # reorder a folder or FOLDER/FILE, renumbering
 fincast rename FOLDER NAME                         # new folder name, number kept
 fincast remove WHAT... [--yes]                     # delete folders or files from the output folder
-fincast doctor                   # versions of yt-dlp/ffmpeg, device detection, config
+fincast doctor [--record-test]   # versions of yt-dlp/ffmpeg, device detection, config, recording
 fincast install-native-host      # register the extension's native messaging host
 fincast --native-messaging       # stdio JSON protocol used by the extension
 ```
 
-Also: `fincast login <youtube|linkedin> [--browser NAME|PATH]`, `fincast logout [SITE]`,
+Also: `fincast login <youtube|linkedin> [--browser NAME|PATH] [--record]`,
+`fincast logout [SITE] [--recording]`,
 `--no-login`, `fincast update-ytdlp`, `convert --from-file FILE`, `--collection NAME`, `--force`, and
 `sync --dry-run` / `--rebuild`. `--cover`, `install-native-host` and `--native-messaging` are not
 implemented yet (the tagger supports covers; the other two arrive with the extension in phase 3).
@@ -304,6 +313,11 @@ jobs:
   CI so breakage on platforms is caught early.
 - **WASM**: `wasm-bindgen-test` for core and retag paths in headless Chrome and Firefox.
 - **Extension**: Playwright smoke test that loads the unpacked extension and converts a fixture feed.
+- **Recording**: the Swift helper cannot run in CI or the sandbox. Everything around it is
+  tested with a stand-in helper that replays a prepared stream in the real protocol
+  (`FINCAST_AUDIOTAP`) and a stand-in browser (`crates/fincast-cli/tests/record.rs`); the Swift
+  file is type-checked on Linux against stand-in declarations (`docs/record.md`), and
+  `cargo test` on macOS fails if it does not compile there.
 - **CI gates**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, tests on
   Linux/macOS/Windows, wasm32 check, `cargo-deny check`.
 
@@ -413,6 +427,40 @@ Phases 0 and 1 are implemented (first version, December 2026). Decisions taken a
     the page, and `fincast login` prints the page it opens.
   - Not verified with real accounts yet (sandbox cannot reach the sites): see the checklist in
     `docs/login.md`. Unix only for now.
+- **Recording is a third backend, next to native and yt-dlp** (decided by the maintainer, December 2026: keep
+  the yt-dlp download path for YouTube and LinkedIn, and add a way that cannot affect the user's account;
+  real time is fine for an hour or two of audio a week). `fincast record URL` (or
+  `--backend record`) plays the page in a browser and records that browser's sound; transcode,
+  tag, name, sink, manifest, list, move and sync are unchanged. Rules:
+  - Never automatic. `BackendChoice::Auto` does not admit `BackendKind::Record`; a sign-in or
+    bot-check error on the download path is final and only mentions that recording exists.
+  - No cookies on this path: `--cookies` is refused, saved cookie logins are not loaded, and the
+    title is read by a yt-dlp without cookies (or not at all with `--title`, or made up from the
+    link when the page needs a sign-in).
+  - Nothing drives the browser: its own instance on a fincast-only profile
+    (`recording/profiles/<browser>/`, mode 0700, or a deleted one with `--fresh-profile`), no
+    debugging pipe, no automation flags, no extension, no clicks. The only setting is the
+    browser's own autoplay preference. `fincast login SITE --record` signs in there and copies
+    nothing out; `fincast logout --recording` (and plain `fincast logout`) deletes it.
+  - Only YouTube and LinkedIn links. Podcasts have feeds; Spotify and anything yt-dlp reports as
+    DRM stay refused.
+  - The sound comes from Core Audio process taps (macOS 14.2+, "System Audio Recording Only"
+    permission, attributed to the terminal app), not ScreenCaptureKit and not anything inside the
+    page. The Core Audio calls live in a small Swift program
+    (`crates/fincast-capture/helper/audiotap.swift`) because the workspace forbids `unsafe` Rust;
+    `build.rs` compiles it with `swiftc` on macOS (a failure is a warning and `fincast record`
+    then explains itself), the binary carries it and unpacks it on first use, and it speaks a
+    framed protocol on stdout (`fincast-capture::protocol`). It taps the processes started by the
+    browser fincast launched, never by name, so the everyday browser is not recorded. It mutes
+    what it records unless `--listen`.
+  - A recording starts just before the first sound and ends at the video's known length plus
+    five seconds, after `--silence` seconds of silence (default 30), when the browser quits, or
+    at `--max-minutes`. The WAV lives in the scratch folder, so ffmpeg in the tools container
+    can read it.
+  - Recording runs on the user's Mac only: not in the GitHub Action, not in the all-in-one
+    container.
+  - **Not run on macOS yet** (2026-12-14): the helper is checked for syntax and types only. The
+    list of what to try is in `docs/record.md`; update this entry when it has been run on a Mac.
 - **yt-dlp needs a JavaScript runtime for YouTube.** fincast relies on yt-dlp finding Deno on
   PATH; the image and the Action install it, and `doctor` reports it.
 - Fixtures under `fixtures/ytdlp/` for YouTube, LinkedIn and Apple episodes are hand-written;
