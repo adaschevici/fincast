@@ -8,7 +8,6 @@ the same as for a download: MP3, tags, numbered names, the output folder,
 `fincast list`, `move` and `sync`.
 
 ```
-fincast login linkedin --record
 fincast record "https://www.linkedin.com/events/7100000000000000001/" --title "Opening session, part 1 of 4" --collection "Design Talks"
 ```
 
@@ -16,7 +15,7 @@ Downloading with yt-dlp stays exactly as it was (`fincast convert`,
 `fincast login` without `--record`). Recording is never chosen for you: you
 ask for it with `fincast record`, or `fincast convert --backend record`.
 
-> **Status: prototype (0.2.0).** Everything except the part that talks to
+> **Status: prototype (0.2.1).** Everything except the part that talks to
 > macOS's sound system is tested. That part, the small recorder program, was
 > written against Apple's documentation and two open-source programs that do
 > the same thing, and checked for syntax and types, but it has **not been run
@@ -33,9 +32,9 @@ happens.
 
 What fincast does and does not do while recording:
 
-- It starts the browser as its own program, on a profile only fincast uses.
-  The browser you use every day, and its profile, are not touched and can stay
-  open.
+- It starts the browser as its own program, on a new, empty profile made for
+  this run and deleted when the run ends. The browser you use every day, and
+  its profile, are not touched and can stay open.
 - It does **not** attach anything to that browser: no debugging connection, no
   automation, no extension, nothing typed or clicked in the page. The one
   thing it sets is the browser's own "allow videos to start with sound"
@@ -91,16 +90,9 @@ terminal app you run fincast from. Quit and reopen the terminal, then run the
 test again. (The permission belongs to the terminal app because fincast is
 started by it. "System Audio Recording Only" does not let it see the screen.)
 
-Then sign in once, in the profile the videos will play in:
-
-```
-fincast login linkedin --record
-```
-
-A browser window opens on LinkedIn's login page. Log in, come back to the
-terminal, press Enter. The login stays in that profile, on your disk, until
-`fincast logout --recording`. If you would rather not keep a signed-in profile
-on disk, skip this step and record with `--fresh-profile` (below).
+There is nothing to sign in to ahead of time. Every run of `fincast record`
+starts in a new, empty browser profile, and you sign in inside the window
+when the page asks. See [Signing in](#signing-in).
 
 ## Recording
 
@@ -110,11 +102,11 @@ fincast record URL [URL...] [--title TITLE] [--collection NAME] [-o DIR]
 
 For each video, in turn:
 
-1. The browser opens the page. If the video does not start by itself, press
-   play once. That one click may be needed for every video; fincast does not
-   click for you.
+1. The browser opens the page. For the first video of a run, sign in if the
+   page asks. If the video does not start by itself, press play once. That one
+   click may be needed for every video; fincast does not click for you.
 2. fincast waits for the first sound (up to ten minutes, so there is time to
-   sign in or press play), and records from just before it.
+   sign in and press play), and records from just before it.
 3. The recording ends when the video's length is reached (when fincast knows
    it), or after 30 seconds of silence, or when you close that browser
    window or quit that browser, whichever comes first. What was recorded up
@@ -138,13 +130,47 @@ about a minute of conversion.
 | `--max-minutes MIN` | Stop after this long at the latest (default 240). |
 | `--listen` | Leave the video audible while it is recorded. |
 | `--browser NAME\|PATH` | The browser to play in, as for `fincast login`. |
-| `--fresh-profile` | Play in a new, empty profile that is deleted afterwards. Nothing signed-in stays on disk; you sign in inside the window each time, before the video starts. |
+| `--keep-profile` | Play in a profile that fincast keeps on disk, signed in once with `fincast login SITE --record`, instead of a new one per run. See [Signing in](#signing-in). |
 
 `--profile`, `--split`, `--normalize`, `--force` and `--from-file` work as for
 `convert`. `--cookies` is refused: recording never uses cookies.
 
 Several links, or a playlist link, are recorded one after the other without
 anything from you, as far as the videos start by themselves.
+
+## Signing in
+
+**By default nothing signed-in stays on your disk.** Each run of
+`fincast record` makes a new, empty browser profile, uses it for every link
+of that run, and deletes it when the run ends. You sign in once per run,
+inside the window, when the first page asks; the following links of the same
+run are already signed in.
+
+Two things follow from a new profile every time:
+
+- To the site, each run is a sign-in from a browser it has not seen before.
+  It may ask for a verification code or send a "new sign-in" notice each
+  time, as it would for any new browser.
+- The session you created still exists on the site's side after the profile
+  is deleted, until it expires. End it in the account's security settings
+  (devices / active sessions) if you want it gone at once.
+
+A run that is stopped with Ctrl-C cannot delete its profile. The next
+`fincast record`, and `fincast logout --recording`, delete what such a run
+left behind.
+
+**If you prefer to sign in once**, keep a profile:
+
+```
+fincast login linkedin --record
+fincast record URL --keep-profile
+```
+
+`fincast login SITE --record` opens the site's login page in a profile that
+fincast keeps; log in, press Enter in the terminal. Nothing is read from that
+profile and no cookie file is written. `--keep-profile` then plays videos
+there, signed in, until `fincast logout --recording` (or `fincast logout`)
+deletes it.
 
 ## What it keeps on your disk
 
@@ -153,16 +179,13 @@ Everything is under fincast's configuration folder
 
 | Path | What | Removed by |
 |---|---|---|
-| `recording/profiles/<browser>/` | The browser profile videos play in, including the logins you made there. | `fincast logout --recording`, or `fincast logout` |
+| `recording/session-profile-…/` | The browser profile of the run in progress. | fincast, when the run ends. |
+| `recording/profiles/<browser>/` | Only with `--keep-profile` or `login --record`: the kept profile, including the logins made there. | `fincast logout --recording`, or `fincast logout` |
 | `recording/fincast-audiotap` | The recorder program, unpacked from fincast itself. | Deleting it; it is unpacked again when needed. |
 
 While a video is recorded, its sound is in a temporary WAV file in fincast's
 scratch folder, about 10 MB per minute. It is deleted as soon as the MP3
 exists.
-
-`fincast logout --recording` deletes the profile from your disk. The sessions
-it held still exist on the sites' side until they expire; end them in each
-account's security settings if you want them gone at once.
 
 ## Limits
 
@@ -173,8 +196,8 @@ account's security settings if you want them gone at once.
   the better choice; recording is meant for content that needs you signed in.
 - **A player that goes on to the next video.** When fincast knows the video's
   length it stops there. With `--title`, or on a sign-in page, it does not
-  know the length: switch the player's "autoplay next" off (the setting stays
-  in fincast's profile), or close the window when the video ends.
+  know the length: switch the player's "autoplay next" off, or close the
+  window when the video ends.
 - **Silence ends a recording.** A video with more than `--silence` seconds of
   complete silence in the middle is cut there. fincast warns when a recording
   is much shorter than the video's known length.

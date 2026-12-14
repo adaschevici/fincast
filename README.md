@@ -114,7 +114,6 @@ fincast doctor               # check tools, device and configuration
 fincast update-ytdlp         # update yt-dlp (with --tools container: rebuild the image)
 fincast login youtube        # a separate login just for fincast (also: linkedin)
 fincast logout youtube       # remove it again
-fincast login linkedin --record   # sign in inside the browser profile that `record` plays in
 ```
 
 ### Supported links
@@ -208,14 +207,14 @@ runs. The login is used for that site's links only. Details and limits:
 
 ```
 fincast doctor --record-test
-fincast login linkedin --record
 fincast record "https://www.linkedin.com/events/1234567890123456789/" --title "The talk" --collection "Talks"
 ```
 
 `fincast record` opens the video in a browser of its own (a separate instance
-on a profile only fincast uses), lets it play, and records what that browser
-sends to the speakers. No cookies are copied and nothing is attached to the
-browser, so to the site it is someone watching the video. It takes as long as
+on a new, empty profile that is deleted when the run ends), lets it play, and
+records what that browser sends to the speakers. You sign in inside that
+window when the page asks. No cookies are copied and nothing is attached to
+the browser, so to the site it is someone watching the video. It takes as long as
 the video is, and it needs macOS 14.2 or later. The download path stays as it
 is; recording is only used when you ask for it. Everything else, including
 what it cannot do and what is still untested, is in

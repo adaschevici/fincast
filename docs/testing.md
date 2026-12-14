@@ -76,11 +76,12 @@ your terminal app may record the computer's sound. Expect
 `[ok]    recording test: ... seconds of the tone were recorded`.
 
 ```
-fincast login linkedin --record
 fincast --tools container record "https://www.linkedin.com/events/<id>/" --title "A title" --collection "Test"
 ```
 
-Things to notice: whether the video starts by itself or needs one click on
+A browser window opens on a new, empty profile: sign in there when the page
+asks. Things to notice: whether the site brings you back to the video after
+the sign-in; whether the video starts by itself or needs one click on
 play; whether you hear it (you should not); whether playing something in
 another program at the same time ends up in the MP3 (it should not); and
 whether the MP3 starts and ends where the video does.

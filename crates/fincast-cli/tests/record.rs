@@ -108,6 +108,9 @@ fn a_video() -> Vec<Message> {
 const FAKE_BROWSER: &str = r#"#!/bin/sh
 printf '%s\n' "$@" > "$FAKE_BROWSER_LOG.args"
 echo $$ > "$FAKE_BROWSER_LOG.pid"
+echo "$3" >> "$FAKE_BROWSER_LOG.profiles"
+cp "$3/user.js" "$FAKE_BROWSER_LOG.prefs"
+ls -ld "$3" | cut -c1-10 > "$FAKE_BROWSER_LOG.mode"
 echo started >> "$FAKE_BROWSER_LOG.runs"
 trap 'echo closed >> "$FAKE_BROWSER_LOG.runs"; exit 0' TERM
 while :; do sleep 0.1; done
@@ -233,7 +236,10 @@ fn a_recording_becomes_a_tagged_mp3_like_a_download() {
     assert_exit(&output, 0);
     let stderr = text(&output.stderr);
     assert!(
-        stderr.contains("playing in firefox (fincast's own profile)"),
+        stderr.contains(
+            "playing in firefox (a new, empty profile that is deleted when fincast finishes: \
+             sign in there if the page asks)"
+        ),
         "{stderr}"
     );
     assert!(
@@ -264,8 +270,15 @@ fn a_recording_becomes_a_tagged_mp3_like_a_download() {
         "{manifest}"
     );
 
-    // The browser: its own instance on fincast's profile, the event's page,
-    // nothing attached; told to quit afterwards.
+    // The browser: its own instance on a profile made for this run, the
+    // event's page, nothing attached; told to quit afterwards.
+    let profile = sandbox.read("browser.profiles");
+    let profile = profile.trim();
+    let recording_dir = sandbox.path("recording");
+    assert!(
+        profile.starts_with(&format!("{}/session-profile-", recording_dir.display())),
+        "{profile}"
+    );
     let args = sandbox.read("browser.args");
     let args: Vec<&str> = args.lines().collect();
     assert_eq!(
@@ -273,17 +286,21 @@ fn a_recording_becomes_a_tagged_mp3_like_a_download() {
         [
             "--no-remote",
             "--profile",
-            sandbox.profile().to_str().unwrap(),
+            profile,
             "https://www.linkedin.com/events/7100000000000000001/comments/",
         ]
     );
-    let prefs = std::fs::read_to_string(sandbox.profile().join("user.js")).unwrap();
+    let prefs = sandbox.read("browser.prefs");
     assert!(prefs.contains("\"media.autoplay.default\", 0"), "{prefs}");
-    let mode = std::fs::metadata(sandbox.profile())
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o700, "the profile is private");
+    assert_eq!(
+        sandbox.read("browser.mode").trim(),
+        "drwx------",
+        "the profile is private"
+    );
+
+    // Nothing signed-in stays behind: the profile is gone, and none is kept.
+    assert!(!Path::new(profile).exists(), "the run's profile is deleted");
+    assert!(!sandbox.path("recording/profiles").exists());
     assert_eq!(sandbox.read("browser.runs"), "started\nclosed\n");
 
     // The recorder listened to exactly that browser, silently.
@@ -731,11 +748,88 @@ fn a_login_for_recording_stays_in_fincasts_profile_until_logout() {
         .arg("logout")
         .output()
         .unwrap();
-    assert!(text(&output.stdout).contains("No recording profile was kept"));
+    assert!(text(&output.stdout).contains("No recording profile was on this computer"));
 }
 
 #[test]
-fn a_fresh_profile_is_deleted_after_the_recording() {
+fn one_run_signs_in_once_and_leaves_no_profile_behind() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new(&a_video());
+    // What a run stopped with Ctrl-C leaves behind.
+    let leftover = sandbox.path("recording/session-profile-old");
+    std::fs::create_dir_all(&leftover).unwrap();
+    std::fs::write(leftover.join("cookies.sqlite"), "signed in").unwrap();
+
+    // Two links in one run: the same profile for both, so one sign-in.
+    let urls = sandbox.path("urls.txt");
+    std::fs::write(
+        &urls,
+        "https://www.linkedin.com/events/7100000000000000001/\nhttps://www.linkedin.com/events/7100000000000000002/\n",
+    )
+    .unwrap();
+    let output = sandbox
+        .command("linkedin-event.json")
+        .env(
+            "FAKE_YTDLP_ERROR",
+            "[linkedin:events] x: Unable to extract video player data",
+        )
+        .args(["record", "--silence", "2", "-o"])
+        .arg(sandbox.out())
+        .arg("--browser")
+        .arg(sandbox.path("firefox"))
+        .arg("--from-file")
+        .arg(&urls)
+        .args(["--collection", "Two talks"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("sign in there if the page asks"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("(this run's profile, as before)"),
+        "{stderr}"
+    );
+    assert!(
+        text(&output.stdout).contains("Converted 2, already there 0"),
+        "{stderr}"
+    );
+
+    let profiles = sandbox.read("browser.profiles");
+    let profiles: Vec<&str> = profiles.lines().collect();
+    assert_eq!(profiles.len(), 2);
+    assert_eq!(profiles[0], profiles[1], "one profile for the whole run");
+    assert!(
+        !Path::new(profiles[0]).exists(),
+        "deleted when the run ended"
+    );
+    assert!(
+        !leftover.exists(),
+        "an interrupted run's profile is deleted too"
+    );
+    assert!(
+        !sandbox.path("recording/profiles").exists(),
+        "no profile was kept"
+    );
+
+    // The next run starts from nothing again.
+    let output = sandbox.record(
+        "linkedin-event.json",
+        EVENT,
+        &["--title", "Again", "--force"],
+    );
+    assert_exit(&output, 0);
+    let profiles = sandbox.read("browser.profiles");
+    let profiles: Vec<&str> = profiles.lines().collect();
+    assert_ne!(profiles[2], profiles[0]);
+}
+
+#[test]
+fn a_kept_profile_is_used_only_when_asked_for() {
     if !ffmpeg_ready() {
         return;
     }
@@ -743,22 +837,24 @@ fn a_fresh_profile_is_deleted_after_the_recording() {
     let output = sandbox.record(
         "linkedin-event.json",
         EVENT,
-        &["--title", "Once", "--fresh-profile"],
+        &["--title", "Kept", "--keep-profile"],
     );
     assert_exit(&output, 0);
     assert!(
-        text(&output.stderr).contains("a new, empty profile"),
+        text(&output.stderr).contains("playing in firefox (the profile fincast keeps)"),
         "{}",
         text(&output.stderr)
     );
-    let args = sandbox.read("browser.args");
-    let profile = args.lines().nth(2).unwrap();
-    assert!(profile.contains("/recording/fresh-profile-"), "{profile}");
-    assert!(!Path::new(profile).exists(), "the profile is gone");
-    assert!(
-        !sandbox.path("recording/profiles").exists(),
-        "no profile was kept"
+    assert_eq!(
+        sandbox.read("browser.profiles").trim(),
+        sandbox.profile().to_str().unwrap()
     );
+    assert!(sandbox.profile().is_dir(), "it stays until logout");
+    let mode = std::fs::metadata(sandbox.profile())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
 }
 
 #[test]

@@ -231,7 +231,7 @@ fincast convert <URL>... [-o DIR] [--profile speech|music|source] [--backend aut
                           [--order oldest|newest] [--limit N] [--since DATE]
                           [--split MIN] [--normalize] [--cover] [--cookies FILE]
 fincast record <URL>... [--title TITLE] [--silence SECONDS] [--max-minutes MIN] [--listen]
-                          [--browser NAME|PATH] [--fresh-profile]   # = convert --backend record
+                          [--browser NAME|PATH] [--keep-profile]    # = convert --backend record
 fincast sync --from DIR --to "/Volumes/SWIM PRO"   # make the device match DIR, in play order
 fincast list [FOLDER] [-o DIR] [--to DEVICE]       # the output folder in play order, device status
 fincast move WHAT POSITION                         # reorder a folder or FOLDER/FILE, renumbering
@@ -437,11 +437,16 @@ Phases 0 and 1 are implemented (first version, December 2026). Decisions taken a
   - No cookies on this path: `--cookies` is refused, saved cookie logins are not loaded, and the
     title is read by a yt-dlp without cookies (or not at all with `--title`, or made up from the
     link when the page needs a sign-in).
-  - Nothing drives the browser: its own instance on a fincast-only profile
-    (`recording/profiles/<browser>/`, mode 0700, or a deleted one with `--fresh-profile`), no
-    debugging pipe, no automation flags, no extension, no clicks. The only setting is the
-    browser's own autoplay preference. `fincast login SITE --record` signs in there and copies
-    nothing out; `fincast logout --recording` (and plain `fincast logout`) deletes it.
+  - Nothing drives the browser: its own instance, no debugging pipe, no automation flags, no
+    extension, no clicks. The only setting is the browser's own autoplay preference.
+  - **No signed-in profile stays on disk by default** (decided by the maintainer, December 2026: "sign in
+    for every session"). Each run gets one new, empty profile
+    (`recording/session-profile-*`, mode 0700) for all its links; the user signs in inside the
+    window, and the profile is deleted when the run ends. Leftovers of an interrupted run are
+    deleted by the next run and by `logout --recording`. Keeping a profile is opt-in:
+    `fincast login SITE --record` signs in to `recording/profiles/<browser>/` (copying nothing
+    out) and `record --keep-profile` plays there; `fincast logout --recording` (and plain
+    `fincast logout`) deletes it. Do not make the kept profile the default again.
   - Only YouTube and LinkedIn links. Podcasts have feeds; Spotify and anything yt-dlp reports as
     DRM stay refused.
   - The sound comes from Core Audio process taps (macOS 14.2+, "System Audio Recording Only"

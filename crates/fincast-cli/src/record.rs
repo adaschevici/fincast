@@ -8,7 +8,7 @@
 //! nothing is attached to the browser or typed into the page. From the
 //! recording on, everything is as for a download: MP3, tags, names, folder.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -34,8 +34,8 @@ pub struct RecordSetup {
     pub listen: bool,
     /// `--browser`, or `browser` from the config file.
     pub browser: Option<String>,
-    /// Use a new profile that is deleted afterwards.
-    pub fresh_profile: bool,
+    /// Play in the profile fincast keeps, instead of a new one per run.
+    pub keep_profile: bool,
     /// Where status lines go.
     pub progress: Progress,
 }
@@ -67,13 +67,43 @@ pub fn kept_profiles() -> Vec<String> {
     names
 }
 
-/// Deletes the kept profiles. Returns whether there were any.
+/// Folder names of the profiles made for one run start with this.
+const SESSION_PREFIX: &str = "session-profile-";
+
+/// Deletes the profiles of runs that did not get to delete their own (a run
+/// stopped with Ctrl-C, a crash). Returns how many there were.
+///
+/// A run that is recording right now would lose its profile too; recording
+/// is one run at a time.
+pub fn remove_leftover_sessions() -> usize {
+    let Some(dir) = recording_dir() else {
+        return 0;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(SESSION_PREFIX)
+                && entry.path().is_dir()
+        })
+        .filter(|entry| std::fs::remove_dir_all(entry.path()).is_ok())
+        .count()
+}
+
+/// Deletes the kept profiles, and what interrupted runs left behind.
+/// Returns whether there was anything.
 pub fn forget_profiles() -> anyhow::Result<bool> {
+    let leftovers = remove_leftover_sessions() > 0;
     let Some(dir) = profiles_dir() else {
-        return Ok(false);
+        return Ok(leftovers);
     };
     if !dir.is_dir() {
-        return Ok(false);
+        return Ok(leftovers);
     }
     std::fs::remove_dir_all(&dir).with_context(|| format!("could not remove {}", dir.display()))?;
     Ok(true)
@@ -203,7 +233,10 @@ pub struct Recorder {
     helper: PathBuf,
     settings: Settings,
     listen: bool,
-    fresh_profile: bool,
+    keep_profile: bool,
+    /// The profile of this run, made for the first item and deleted with
+    /// the recorder. Unused with `keep_profile`.
+    session: RefCell<Option<tempfile::TempDir>>,
     progress: Progress,
     count: Cell<u32>,
     #[cfg(unix)]
@@ -231,6 +264,11 @@ impl Recorder {
         {
             settings.start_timeout = Duration::from_secs(seconds);
         }
+        // A run that was interrupted could not delete its signed-in profile.
+        let leftovers = remove_leftover_sessions();
+        if leftovers > 0 {
+            tracing::info!("deleted {leftovers} browser profile(s) an interrupted run left behind");
+        }
         #[cfg(unix)]
         {
             let browser = crate::login::browser::find(setup.browser.as_deref())?;
@@ -239,7 +277,8 @@ impl Recorder {
                 helper,
                 settings,
                 listen: setup.listen,
-                fresh_profile: setup.fresh_profile,
+                keep_profile: setup.keep_profile,
+                session: RefCell::new(None),
                 progress: setup.progress,
                 count: Cell::new(0),
                 browser,
@@ -255,8 +294,7 @@ impl Recorder {
 
 /// Advice for a recording that stayed silent.
 const NO_SOUND_ADVICE: &str = "If the video never started: press play once in the window fincast \
-    opened (sign in there first if the page asks; `fincast login SITE --record` does that ahead of \
-    time). If it did play: macOS may not have let fincast listen. Allow your terminal app under \
+    opened (sign in there first if the page asks). If it did play: macOS may not have let fincast listen. Allow your terminal app under \
     System Settings > Privacy & Security > Screen & System Audio Recording > System Audio \
     Recording Only, then check with `fincast doctor --record-test`. fincast does not record \
     copy-protected (DRM) content";
@@ -283,7 +321,7 @@ pub use unix::{launch, profile_for, self_test};
 
 #[cfg(unix)]
 mod unix {
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::process::{Child, Command, Stdio};
 
     use fincast_capture::record::human;
@@ -407,23 +445,30 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                 )));
             }
             let tool = |error: anyhow::Error| Error::Tool(format!("{error:#}"));
-            // A fresh profile lives next to the kept ones and is deleted afterwards.
-            let mut fresh = None;
-            let profile = if self.fresh_profile {
-                let parent = recording_dir()
-                    .ok_or_else(|| Error::Tool("no configuration directory".to_owned()))?;
-                private_dir(&parent).map_err(tool)?;
-                let dir = tempfile::Builder::new()
-                    .prefix("fresh-profile-")
-                    .tempdir_in(&parent)
-                    .map_err(|err| {
-                        Error::Io(format!("could not create a browser profile: {err}"))
-                    })?;
-                let path = dir.path().to_owned();
-                fresh = Some(dir);
-                path
-            } else {
+            // One new, empty profile for the whole run: signed in once, in the
+            // window, and deleted when the run ends. Nothing signed-in stays.
+            let first_of_session = self.session.borrow().is_none();
+            let profile = if self.keep_profile {
                 profile_for(&self.browser).map_err(tool)?
+            } else {
+                let mut session = self.session.borrow_mut();
+                if session.is_none() {
+                    let parent = recording_dir()
+                        .ok_or_else(|| Error::Tool("no configuration directory".to_owned()))?;
+                    private_dir(&parent).map_err(tool)?;
+                    let dir = tempfile::Builder::new()
+                        .prefix(SESSION_PREFIX)
+                        .permissions(std::fs::Permissions::from_mode(0o700))
+                        .tempdir_in(&parent)
+                        .map_err(|err| {
+                            Error::Io(format!("could not create a browser profile: {err}"))
+                        })?;
+                    *session = Some(dir);
+                }
+                match session.as_ref() {
+                    Some(dir) => dir.path().to_owned(),
+                    None => return Err(Error::Tool("no browser profile".to_owned())),
+                }
             };
 
             self.count.set(self.count.get() + 1);
@@ -435,10 +480,13 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                 "  playing in {} ({}); {}. If it does not start by itself, press play once. \
                  Closing that window ends the recording early.",
                 self.browser.name,
-                if self.fresh_profile {
-                    "a new, empty profile"
+                if self.keep_profile {
+                    "the profile fincast keeps"
+                } else if first_of_session {
+                    "a new, empty profile that is deleted when fincast finishes: sign in there if \
+                     the page asks"
                 } else {
-                    "fincast's own profile"
+                    "this run's profile, as before"
                 },
                 if self.listen {
                     "you hear it while it is recorded"
@@ -489,7 +537,6 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                 Err(error) => Err(recording_error(error, "")),
             };
             terminate(&mut browser);
-            drop(fresh);
 
             let recording = outcome?;
             self.progress.line(format!(
@@ -570,7 +617,8 @@ impl Acquirer for Recorder {
             &self.helper,
             &self.settings,
             self.listen,
-            self.fresh_profile,
+            self.keep_profile,
+            &self.session,
         );
         let _ = (
             &self.progress,

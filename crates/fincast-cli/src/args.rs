@@ -200,11 +200,12 @@ pub struct RecordArgs {
     #[arg(long, value_name = "NAME|PATH")]
     pub browser: Option<String>,
 
-    /// Recording: play in a new, empty browser profile that is deleted
-    /// afterwards, instead of the profile fincast keeps. Sign in inside the
-    /// window when the page asks.
+    /// Recording: play in the browser profile fincast keeps on disk (sign in
+    /// there once with `fincast login SITE --record`). Without this, every
+    /// run gets a new, empty profile that is deleted when it ends, and you
+    /// sign in inside the window when the page asks.
     #[arg(long)]
-    pub fresh_profile: bool,
+    pub keep_profile: bool,
 }
 
 #[derive(Debug, Args)]
@@ -232,8 +233,8 @@ pub struct LoginArgs {
     #[arg(long, value_name = "URL")]
     pub start_url: Option<String>,
 
-    /// Log in inside the browser profile that `fincast record` plays videos
-    /// in, and keep the login there. No cookies are copied out for yt-dlp.
+    /// Log in inside a browser profile that fincast keeps on disk for
+    /// `fincast record --keep-profile`. No cookies are copied out for yt-dlp.
     #[arg(long)]
     pub record: bool,
 }
@@ -471,7 +472,7 @@ mod tests {
             "--max-minutes",
             "90",
             "--listen",
-            "--fresh-profile",
+            "--keep-profile",
             "--browser",
             "firefox",
         ])
@@ -481,7 +482,7 @@ mod tests {
         };
         assert_eq!(args.select.title.as_deref(), Some("Part 1"));
         assert_eq!((args.record.silence, args.record.max_minutes), (60, 90));
-        assert!(args.record.listen && args.record.fresh_profile);
+        assert!(args.record.listen && args.record.keep_profile);
         let cli = Cli::try_parse_from(["fincast", "convert", "u", "--backend", "record"]).unwrap();
         let Command::Convert(args) = cli.command else {
             panic!("expected convert")

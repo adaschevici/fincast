@@ -58,7 +58,7 @@ pub async fn run(args: ConvertArgs, config: &Config) -> anyhow::Result<Outcome> 
             .browser
             .clone()
             .or_else(|| config.browser.clone()),
-        fresh_profile: args.record.fresh_profile,
+        keep_profile: args.record.keep_profile,
         progress: progress.clone(),
     };
     let session = match Session::new(config, &args.select, Some(recording)) {

@@ -287,7 +287,8 @@ pub async fn run(args: &DoctorArgs, config: &Config) -> anyhow::Result<Outcome> 
         [] => {
             if recording.is_ok() {
                 println!(
-                    "[info]  recording profile: none yet (`fincast login linkedin --record` signs in there)"
+                    "[info]  recording profile: none kept (every run uses a new one and deletes it; \
+                     --keep-profile changes that)"
                 );
             }
         }

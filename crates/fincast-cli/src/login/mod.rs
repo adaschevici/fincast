@@ -110,7 +110,7 @@ pub fn logout(args: &LogoutArgs) -> anyhow::Result<Outcome> {
                  each account's security settings if you want them gone now."
             );
         } else {
-            println!("No recording profile was kept.");
+            println!("No recording profile was on this computer.");
         }
     }
     Ok(Outcome {
@@ -327,8 +327,8 @@ mod unix {
         let _ = std::io::stdin().read_line(&mut answer);
         terminate(&mut child);
         println!(
-            "The login stays in {} until `fincast logout --recording`. `fincast record URL` \
-             plays {} links there, signed in.",
+            "The login stays in {} until `fincast logout --recording`. \
+             `fincast record URL --keep-profile` plays {} links there, signed in.",
             profile.display(),
             site.label()
         );
