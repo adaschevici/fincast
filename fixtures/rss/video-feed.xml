@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>Fincast Video Fixture</title>
+    <link>{{BASE}}/</link>
+    <description>One episode whose file is a video (H.264 picture, AAC sound), to check that only the sound is kept.</description>
+    <language>en</language>
+    <itunes:author>Fixture Publisher</itunes:author>
+    <item>
+      <title>Clip 1: Moving picture</title>
+      <guid isPermaLink="false">fixture-video-1</guid>
+      <pubDate>Thu, 04 Jan 2024 06:00:00 +0000</pubDate>
+      <itunes:duration>2</itunes:duration>
+      <enclosure url="{{BASE}}/video/clip-2s.mp4" length="17676" type="video/mp4"/>
+    </item>
+  </channel>
+</rss>

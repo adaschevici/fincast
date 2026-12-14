@@ -81,6 +81,16 @@ them to the headphones. Put `tools = "container"` in the
 Then `fincast doctor` checks that yt-dlp, ffmpeg and the JavaScript runtime
 are found and looks for the device.
 
+### Check that it works
+
+```
+bash scripts/smoke-test.sh
+```
+
+builds the tools image, updates it and converts a small test podcast and a
+video served from your own machine, reporting each step as PASS or FAIL. See
+[docs/testing.md](docs/testing.md).
+
 No Rust either? `bash scripts/fincast-docker.sh` runs fincast itself in a
 container ([docs/container.md](docs/container.md#alternative-fincast-inside-the-container-too)),
 and the [GitHub Action](#github-action) runs in the cloud and hands you a zip

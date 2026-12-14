@@ -162,6 +162,40 @@ async fn aac_becomes_speech_mp3() {
 }
 
 #[tokio::test]
+async fn video_keeps_its_sound_and_loses_its_picture() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let ffmpeg = Ffmpeg::new("ffmpeg", "ffprobe", work.path());
+    let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/video/clip-2s.mp4");
+    let outputs = ffmpeg
+        .transcode(&stored(&video), &request(AudioProfile::Speech))
+        .await
+        .unwrap();
+    assert_eq!(outputs.len(), 1);
+    let output = path_of(&outputs[0]);
+    let decoded = decode(&output);
+    assert_eq!(decoded.sample_rate, 44_100);
+    assert_eq!(decoded.channels, 1);
+    assert!((decoded.seconds - 2.0).abs() < 1.0, "{} s", decoded.seconds);
+
+    // Exactly one stream is left, and it is the MP3 audio.
+    let streams = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,codec_name",
+        ])
+        .args(["-of", "csv=p=0"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&streams.stdout).trim(), "mp3,audio");
+}
+
+#[tokio::test]
 async fn opus_becomes_music_mp3() {
     if !ffmpeg_ready() {
         return;

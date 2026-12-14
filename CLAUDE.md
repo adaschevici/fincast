@@ -65,6 +65,7 @@ fincast/
 ├── crates/fincast-cli/tools.Dockerfile  # image with yt-dlp + ffmpeg + Deno only; embedded in the binary for --tools container
 ├── Dockerfile                    # tools image + fincast, for scripts/fincast-docker.sh (everything in a container)
 ├── scripts/fincast-docker.sh     # runs the CLI in that image, binds the host output folder to /out
+├── scripts/smoke-test.sh         # the user's first test run: image build, tool update, fixture podcast + video (docs/testing.md); CI runs it too
 ├── .github/workflows/
 │   ├── ci.yml                    # fmt, clippy, tests, wasm check, cargo-deny, action and container end to end
 │   └── convert.yml               # workflow_dispatch / schedule: convert and upload artifact

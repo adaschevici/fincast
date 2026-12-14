@@ -107,33 +107,21 @@ jobs:
   container-tools:
     name: Tools in a container (fincast on the runner)
     runs-on: ubuntu-latest
-    env:
-      FINCAST_TOOLS: container
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked -p fincast-cli
-      - name: Build the tools image and check it
-        run: |
-          ./target/debug/fincast doctor | tee doctor.txt
-          grep -F "run in the container image fincast-tools:local" doctor.txt
-          grep -F "[ok]    JavaScript runtime for YouTube" doctor.txt
-          grep -F "Everything fincast needs is in place." doctor.txt
-      - name: Serve the fixture podcast feed locally
-        run: bash scripts/serve-fixture-feed.sh 8765 &
-      - name: Convert with yt-dlp and ffmpeg from the image only
+      # The same first-run test users are pointed to: builds the tools image,
+      # updates it, and converts the fixture podcast and video through it.
+      - name: Smoke test
         env:
-          # The feed is served on the runner's localhost.
-          FINCAST_DOCKER_ARGS: --network host
+          FINCAST_BIN: ./target/debug/fincast
           # Make sure nothing installed on the runner can be picked up instead.
           FINCAST_YTDLP: /nonexistent/yt-dlp
           FINCAST_FFMPEG: /nonexistent/ffmpeg
           FINCAST_FFPROBE: /nonexistent/ffprobe
-        run: |
-          ./target/debug/fincast convert http://127.0.0.1:8765/feed.xml -o out
-          test -f "out/01 Fincast Fixture Show/001 - Episode 1 Hello World.mp3"
-          test -f "out/01 Fincast Fixture Show/003 - Episode 3 Uber Wasser - Finale.mp3"
+        run: bash scripts/smoke-test.sh
 
   container:
     name: Everything in a container (scripts/fincast-docker.sh)
