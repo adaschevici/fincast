@@ -206,6 +206,25 @@ pub struct RecordArgs {
     /// sign in inside the window when the page asks.
     #[arg(long)]
     pub keep_profile: bool,
+
+    /// Recording: the page plays one song after another (a mix, a playlist
+    /// left running). Record until it stops and make one file per song. In
+    /// Firefox the songs get their titles; in other browsers they are
+    /// numbered and cut at the silence between songs.
+    #[arg(long)]
+    pub tracks: bool,
+
+    /// Recording with --tracks, when the browser does not show what is
+    /// playing: a silence of this many seconds separates two songs.
+    #[arg(long, value_name = "SECONDS", default_value_t = 1.0, value_parser = track_gap)]
+    pub track_gap: f32,
+}
+
+fn track_gap(text: &str) -> Result<f32, String> {
+    match text.parse::<f32>() {
+        Ok(seconds) if (0.2..=30.0).contains(&seconds) => Ok(seconds),
+        _ => Err("a number of seconds between 0.2 and 30".to_owned()),
+    }
 }
 
 #[derive(Debug, Args)]

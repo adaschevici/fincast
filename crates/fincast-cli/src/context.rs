@@ -3,6 +3,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
@@ -20,7 +21,7 @@ use crate::args::SelectArgs;
 use crate::config::{Config, ToolsMode};
 use crate::container::Engine;
 use crate::login;
-use crate::record::{RecordResolver, RecordSetup, Recorder};
+use crate::record::{RecordResolver, RecordSetup, Recorder, SharedRecorder};
 
 /// Cookies copies inside the scratch directory (container mode) start with this.
 pub const COOKIES_PREFIX: &str = "cookies";
@@ -193,6 +194,8 @@ pub struct Session {
     pub work: TempDir,
     itunes: ItunesClient,
     _cookies: Cookies,
+    /// The recorder, when this run can record.
+    recorder: Option<Rc<Recorder>>,
 }
 
 impl Session {
@@ -218,6 +221,8 @@ impl Session {
             }
         } else if select.title.is_some() {
             bail!("--title is for recording (`fincast record URL --title ...`)");
+        } else if recording.as_ref().is_some_and(|setup| setup.tracks) {
+            bail!("--tracks is for recording (`fincast record URL --tracks`)");
         }
         if cookies.is_set() {
             tracing::info!("using the cookies you provided");
@@ -264,16 +269,23 @@ impl Session {
                 .with_cookies(cookies_path.clone())
                 .with_site_cookies(site_cookies.clone())
         };
+        let mut recorder = None;
         let mut router = Router::new(choice)
             .with_resolver(Box::new(ytdlp()))
             .with_acquirer(Box::new(ytdlp()));
         if choice == BackendChoice::Record {
             // Titles are read from the public page, by a yt-dlp without cookies.
             let plain = tools.ytdlp_in(work.path());
-            router =
-                router.with_resolver(Box::new(RecordResolver::new(plain, select.title.clone())));
+            let tracks = recording.as_ref().is_some_and(|setup| setup.tracks);
+            router = router.with_resolver(Box::new(RecordResolver::new(
+                plain,
+                select.title.clone(),
+                tracks,
+            )));
             if let Some(setup) = recording {
-                router = router.with_acquirer(Box::new(Recorder::prepare(setup, work.path())?));
+                let shared = Rc::new(Recorder::prepare(setup, work.path())?);
+                router = router.with_acquirer(Box::new(SharedRecorder(Rc::clone(&shared))));
+                recorder = Some(shared);
             }
         }
         // FINCAST_ITUNES_URL points tests at a local stand-in for Apple's lookup API.
@@ -286,7 +298,16 @@ impl Session {
             work,
             itunes,
             _cookies: cookies,
+            recorder,
         })
+    }
+
+    /// The recorder, when this run records pages that play song after song
+    /// (`--tracks`).
+    pub fn track_recorder(&self) -> Option<&Recorder> {
+        self.recorder
+            .as_deref()
+            .filter(|recorder| recorder.splits_tracks())
     }
 
     /// Resolves one URL the user gave into a plan.

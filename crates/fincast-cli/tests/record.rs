@@ -834,6 +834,397 @@ fn one_run_signs_in_once_and_leaves_no_profile_behind() {
     assert_ne!(profiles[2], profiles[0]);
 }
 
+const MIX: &str = "https://www.youtube.com/watch?v=fixtureVid1&list=RDfixtureVid1";
+
+/// What a mix delivers: song after song with a short pause between them,
+/// then nothing.
+fn three_songs() -> Vec<Message> {
+    vec![
+        format(),
+        silence(1.0),
+        tone(6.0),
+        silence(1.5),
+        tone(7.0),
+        silence(0.4), // a pause inside the second song
+        tone(2.0),
+        silence(1.5),
+        tone(6.0),
+        silence(4.0),
+    ]
+}
+
+#[test]
+fn a_page_that_plays_on_is_cut_into_numbered_songs() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new(&three_songs());
+    let output = sandbox.record(
+        "youtube-video.json",
+        MIX,
+        &["--tracks", "--title", "Morning mix"],
+    );
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("It records song after song until the page is silent for 2 seconds"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("recorded 0:25 (it went silent for 2 seconds)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "3 song(s), cut at every silence of 1 seconds or more (--track-gap); Firefox did \
+             not show what was playing, so they are numbered"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        text(&output.stdout).contains("Converted 3, already there 0, failed 0"),
+        "{}",
+        text(&output.stdout)
+    );
+    // The page is not asked for its list: what plays is what is recorded.
+    assert_eq!(sandbox.read("ytdlp.log"), "", "yt-dlp was not run");
+
+    let folder = sandbox.out().join("01 YouTube");
+    let lengths = [
+        ("001 - Morning mix (track 01).mp3", 6.7),
+        ("002 - Morning mix (track 02).mp3", 10.1),
+        ("003 - Morning mix (track 03).mp3", 6.7),
+    ];
+    for (name, expected) in lengths {
+        let file = folder.join(name);
+        assert!(file.is_file(), "{name}: {stderr}");
+        let seconds = seconds_of(&file);
+        assert!((seconds - expected).abs() < 0.3, "{name}: {seconds}");
+    }
+    use id3::TagLike;
+    let tag = id3::Tag::read_from_path(folder.join(lengths[1].0)).unwrap();
+    assert_eq!(tag.title(), Some("Morning mix (track 02)"));
+    assert_eq!(tag.track(), Some(2));
+    let manifest = std::fs::read_to_string(folder.join(".fincast.json")).unwrap();
+    assert_eq!(manifest.matches("\"backend\": \"record\"").count(), 3);
+    assert!(manifest.contains(MIX), "{manifest}");
+    // The browser got the link as given, list and all: the shortened link
+    // of the one video would not play the mix.
+    assert_eq!(sandbox.read("browser.args").lines().last(), Some(MIX));
+
+    // A shorter gap setting also cuts at the pause inside the second song.
+    let sandbox = Sandbox::new(&three_songs());
+    let output = sandbox.record(
+        "youtube-video.json",
+        MIX,
+        &["--tracks", "--title", "Morning mix", "--track-gap", "0.3"],
+    );
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stderr).contains("3 song(s), cut at every silence of 0.3 seconds"),
+        "the two seconds after the pause are a scrap, not a song: {}",
+        text(&output.stderr)
+    );
+    let seconds = seconds_of(&sandbox.out().join("01 YouTube").join(lengths[1].0));
+    assert!((seconds - 7.7).abs() < 0.3, "{seconds}");
+}
+
+#[test]
+fn the_song_cut_off_by_the_length_limit_is_left_out() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let mut stream = vec![format(), tone(25.0), silence(1.5), tone(25.0), silence(1.5)];
+    stream.push(tone(30.0));
+    let sandbox = Sandbox::new(&stream);
+    let output = sandbox.record(
+        "youtube-video.json",
+        MIX,
+        &["--tracks", "--max-minutes", "1"],
+    );
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("recorded 1:00 (the length limit was reached)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "the song that was playing when the limit was reached is left out (0:07 of it \
+             were recorded)"
+        ),
+        "{stderr}"
+    );
+    let folder = sandbox.out().join("01 YouTube");
+    let mut files: Vec<String> = std::fs::read_dir(&folder)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".mp3"))
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "001 - YouTube mix (track 01).mp3",
+            "002 - YouTube mix (track 02).mp3",
+        ]
+    );
+}
+
+/// Packs JSON the way Firefox packs its session file, without compressing.
+fn mozlz4(json: &str) -> Vec<u8> {
+    let mut out = b"mozLz40\0".to_vec();
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    let mut rest = json.len() - 15;
+    out.push(0xF0);
+    while rest >= 255 {
+        out.push(255);
+        rest -= 255;
+    }
+    out.push(rest as u8);
+    out.extend_from_slice(json.as_bytes());
+    out
+}
+
+/// The session file of a tab that has played the first `songs` songs of a mix.
+fn session_after(songs: usize) -> Vec<u8> {
+    let pages = [
+        (MIX.to_owned(), "First Song - YouTube"),
+        (
+            "https://www.youtube.com/watch?v=fixtureVid2&list=RDfixtureVid1&index=2".to_owned(),
+            "(1) Second: Song? - YouTube",
+        ),
+        (
+            "https://www.youtube.com/watch?v=fixtureVid3&list=RDfixtureVid1&index=3".to_owned(),
+            "Third Song - YouTube",
+        ),
+    ];
+    let entries: Vec<String> = pages[..songs]
+        .iter()
+        .map(|(url, title)| format!(r#"{{"url":"{url}","title":"{title}"}}"#))
+        .collect();
+    mozlz4(&format!(
+        r#"{{"windows":[{{"selected":1,"tabs":[{{"index":{songs},"entries":[{}]}}]}}]}}"#,
+        entries.join(",")
+    ))
+}
+
+/// Stand-in for Firefox playing a mix: its session file shows the first
+/// song at once, the second after two seconds, the third after four.
+const FAKE_FIREFOX_WITH_SESSION: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > "$FAKE_BROWSER_LOG.args"
+cp "$3/user.js" "$FAKE_BROWSER_LOG.prefs"
+trap 'exit 0' TERM
+backups="$3/sessionstore-backups"
+mkdir -p "$backups"
+show() {
+  cp "$FAKE_SESSIONS/$1" "$backups/next" && mv "$backups/next" "$backups/recovery.jsonlz4"
+}
+show 1
+sleep 2
+show 2
+sleep 2
+show 3
+while :; do sleep 0.1; done
+"#;
+
+#[test]
+fn in_firefox_the_songs_of_a_mix_get_their_titles() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new(&[]);
+    // The sound arrives in three parts: one second in, three seconds in and
+    // five seconds in. In between, the browser moves on to the next song.
+    let parts: [Vec<Message>; 3] = [
+        vec![format(), silence(0.5), tone(19.0), silence(1.2)],
+        vec![tone(19.0), silence(1.2)],
+        vec![tone(6.0), silence(4.0)],
+    ];
+    let mut script = "#!/bin/sh\n".to_owned();
+    for (number, part) in parts.iter().enumerate() {
+        let bytes: Vec<u8> = part.iter().flat_map(Message::encode).collect();
+        let file = sandbox.path(&format!("part-{number}.bin"));
+        std::fs::write(&file, bytes).unwrap();
+        script.push_str(&format!(
+            "sleep {}\ncat '{}'\n",
+            if number == 0 { 1 } else { 2 },
+            file.display()
+        ));
+    }
+    script.push_str("cat > /dev/null\n");
+    executable(&sandbox.path("audiotap"), &script);
+    for songs in 1..=3 {
+        std::fs::create_dir_all(sandbox.path("sessions")).unwrap();
+        std::fs::write(
+            sandbox.path(&format!("sessions/{songs}")),
+            session_after(songs),
+        )
+        .unwrap();
+    }
+    executable(&sandbox.path("firefox"), FAKE_FIREFOX_WITH_SESSION);
+
+    let output = sandbox
+        .command("youtube-video.json")
+        .env("FAKE_SESSIONS", sandbox.path("sessions"))
+        .args(["record", MIX, "--tracks", "--silence", "2", "-o"])
+        .arg(sandbox.out())
+        .args(["--collection", "Morning mix", "--browser"])
+        .arg(sandbox.path("firefox"))
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains(
+            "3 song(s), cut where the page moved on to the next one; titles from Firefox"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("is an estimate"), "{stderr}");
+
+    let folder = sandbox.out().join("01 Morning mix");
+    let songs = [
+        ("001 - First Song.mp3", "First Song", 19.7),
+        ("002 - Second Song.mp3", "Second: Song?", 19.7),
+        ("003 - Third Song.mp3", "Third Song", 6.7),
+    ];
+    use id3::TagLike;
+    for (name, title, expected) in songs {
+        let file = folder.join(name);
+        assert!(file.is_file(), "{name}: {stderr}");
+        let seconds = seconds_of(&file);
+        assert!((seconds - expected).abs() < 0.3, "{name}: {seconds}");
+        let tag = id3::Tag::read_from_path(&file).unwrap();
+        assert_eq!(tag.title(), Some(title));
+        assert_eq!(tag.album(), Some("Morning mix"));
+    }
+    let manifest = std::fs::read_to_string(folder.join(".fincast.json")).unwrap();
+    for video in ["fixtureVid1", "fixtureVid2", "fixtureVid3"] {
+        assert!(
+            manifest.contains(&format!("\"id\": \"youtube:{video}\"")),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains(&format!("https://www.youtube.com/watch?v={video}\"")),
+            "{manifest}"
+        );
+    }
+    // The profile was told to write its session file soon after a change.
+    let prefs = sandbox.read("browser.prefs");
+    assert!(
+        prefs.contains("\"browser.sessionstore.interval.idle\", 2000"),
+        "{prefs}"
+    );
+    assert_eq!(sandbox.read("ytdlp.log"), "", "yt-dlp was not run");
+}
+
+#[test]
+fn a_song_that_began_just_before_the_limit_is_not_part_of_the_one_before() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    // A minute of sound arrives at once: a song of 51 seconds (with a pause
+    // of its own that the browser does not report), then the start of the
+    // next one, cut off by the limit. Firefox only notes the second song
+    // two seconds after the limit was reached.
+    let sandbox = Sandbox::new(&[]);
+    let stream = [
+        format(),
+        tone(25.0),
+        silence(0.3),
+        tone(25.9),
+        silence(1.2),
+        tone(30.0),
+    ];
+    let bytes: Vec<u8> = stream.iter().flat_map(Message::encode).collect();
+    std::fs::write(sandbox.path("stream.bin"), bytes).unwrap();
+    executable(
+        &sandbox.path("audiotap"),
+        &format!(
+            "#!/bin/sh\nsleep 1\ncat '{}'\ncat > /dev/null\n",
+            sandbox.path("stream.bin").display()
+        ),
+    );
+    std::fs::create_dir_all(sandbox.path("sessions")).unwrap();
+    for songs in 1..=3 {
+        // The stand-in shows a third page after four seconds; by then
+        // fincast has stopped looking.
+        std::fs::write(
+            sandbox.path(&format!("sessions/{songs}")),
+            session_after(songs),
+        )
+        .unwrap();
+    }
+    executable(&sandbox.path("firefox"), FAKE_FIREFOX_WITH_SESSION);
+    let output = sandbox
+        .command("youtube-video.json")
+        .env("FAKE_SESSIONS", sandbox.path("sessions"))
+        .env("FINCAST_RECORD_SETTLE_SECS", "2")
+        .args(["record", MIX, "--tracks", "--max-minutes", "1", "-o"])
+        .arg(sandbox.out())
+        .arg("--browser")
+        .arg(sandbox.path("firefox"))
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("recorded 1:00 (the length limit was reached)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("the song that was playing when the limit was reached is left out"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("1 song(s), cut where the page moved on"),
+        "{stderr}"
+    );
+    let file = sandbox.out().join("01 YouTube/001 - First Song.mp3");
+    assert!(file.is_file(), "{stderr}");
+    let seconds = seconds_of(&file);
+    assert!(
+        (seconds - 51.7).abs() < 0.3,
+        "the whole first song: {seconds}"
+    );
+    assert!(
+        !sandbox
+            .out()
+            .join("01 YouTube/002 - Second Song.mp3")
+            .exists()
+    );
+}
+
+#[test]
+fn tracks_are_for_recording_only() {
+    let sandbox = Sandbox::new(&a_video());
+    let output = sandbox
+        .command("youtube-video.json")
+        .args(["convert", "https://youtu.be/fixtureVid1", "--tracks", "-o"])
+        .arg(sandbox.out())
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    assert!(
+        text(&output.stderr).contains("--tracks is for recording"),
+        "{}",
+        text(&output.stderr)
+    );
+    let output = sandbox.record(
+        "youtube-video.json",
+        MIX,
+        &["--tracks", "--track-gap", "0.05"],
+    );
+    assert_exit(&output, 2);
+    assert!(
+        text(&output.stderr).contains("a number of seconds between 0.2 and 30"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
 /// Stand-in for a Chromium browser: notes its arguments and waits to be told
 /// to quit.
 const FAKE_CHROMIUM: &str = r#"#!/bin/sh

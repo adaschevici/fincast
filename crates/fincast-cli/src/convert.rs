@@ -15,7 +15,7 @@ use crate::config::Config;
 use crate::context::{COOKIES_PREFIX, Session, arrange_options, collect_urls, now_unix};
 use crate::outcome::Outcome;
 use crate::progress::Progress;
-use crate::record::RecordSetup;
+use crate::record::{RecordSetup, TRACKS_PREFIX};
 use crate::sink::{DirSink, open_folder, save_manifest};
 
 /// Settings that apply to every URL of one run.
@@ -59,6 +59,8 @@ pub async fn run(args: ConvertArgs, config: &Config) -> anyhow::Result<Outcome> 
             .clone()
             .or_else(|| config.browser.clone()),
         keep_profile: args.record.keep_profile,
+        tracks: args.record.tracks,
+        track_gap: Duration::from_secs_f32(args.record.track_gap),
         progress: progress.clone(),
     };
     let session = match Session::new(config, &args.select, Some(recording)) {
@@ -99,6 +101,18 @@ pub async fn run(args: ConvertArgs, config: &Config) -> anyhow::Result<Outcome> 
         };
         for warning in arrange(&mut plan, &options) {
             progress.line(format!("warning: {warning}"));
+        }
+        if let Some(recorder) = session.track_recorder() {
+            // The page is recorded as it plays on; its songs are the plan.
+            progress.line(format!("{url}: recording song after song"));
+            plan = match recorder.record_tracks(&plan, url) {
+                Ok(songs) => songs,
+                Err(error) => {
+                    progress.line(format!("FAILED  {url}: {error}"));
+                    outcome.fail(url.clone(), error);
+                    continue;
+                }
+            };
         }
         match job.convert_plan(plan, &mut outcome).await {
             Ok((new, skipped)) => {
@@ -310,12 +324,11 @@ impl Job<'_> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(COOKIES_PREFIX)
-            {
-                // Needed by yt-dlp for the next item.
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            // Cookies are needed by yt-dlp for the next item, and the songs
+            // of a recording wait in their folder for their turn.
+            if name.starts_with(COOKIES_PREFIX) || name.starts_with(TRACKS_PREFIX) {
                 continue;
             }
             let _ = if path.is_dir() {
