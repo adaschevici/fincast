@@ -484,6 +484,9 @@ Phases 0 and 1 are implemented (first version, December 2026). Decisions taken a
   - Workflows pin actions to commits, check out without keeping the token, and
     `convert.yml` refuses to run in a public repository unless the repository variable
     `FINCAST_ALLOW_PUBLIC` is `true` (run logs and artifacts there are public).
+- **No `.claude/` folder** (0.2.3). The agent definition that used to sit in `.claude/agents/`
+  was removed: the project is not developed with Claude Code on a local machine. This file is
+  the only assistant spec; do not add the folder back.
 - **yt-dlp needs a JavaScript runtime for YouTube.** fincast relies on yt-dlp finding Deno on
   PATH; the image and the Action install it, and `doctor` reports it.
 - Fixtures under `fixtures/ytdlp/` for YouTube, LinkedIn and Apple episodes are hand-written;
