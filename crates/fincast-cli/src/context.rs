@@ -25,6 +25,19 @@ use crate::record::{RecordResolver, RecordSetup, Recorder};
 /// Cookies copies inside the scratch directory (container mode) start with this.
 pub const COOKIES_PREFIX: &str = "cookies";
 
+/// A temporary directory that only the user can look into (downloads, and in
+/// container mode copies of cookies, pass through it).
+pub fn private_temp_dir(prefix: &str) -> std::io::Result<TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir()
+}
+
 /// Where the external programs are.
 #[derive(Debug, Clone)]
 pub struct Tools {
@@ -141,7 +154,7 @@ impl Cookies {
                 _temporary: None,
             });
         }
-        let content = std::env::var("FINCAST_COOKIES").unwrap_or_default();
+        let content = std::env::var(fincast_ytdlp::COOKIES_ENV).unwrap_or_default();
         if content.trim().is_empty() {
             return Ok(Cookies {
                 path: None,
@@ -209,17 +222,31 @@ impl Session {
         if cookies.is_set() {
             tracing::info!("using the cookies you provided");
         }
-        let work =
-            TempDir::with_prefix("fincast-").context("could not create a scratch directory")?;
+        let work = private_temp_dir("fincast-").context("could not create a scratch directory")?;
         let mut cookies_path = cookies.path();
         // Logins made with `fincast login` apply to their own site's links
         // only, and not at all when cookies were given explicitly.
         let mut site_cookies: Vec<(Vec<String>, PathBuf)> = Vec::new();
         // Recording plays the page in a browser instead: no cookie files at all.
         if cookies_path.is_none() && !select.no_login && choice != BackendChoice::Record {
+            // Only the logins this run has links for: a run for one site never
+            // puts another site's login within reach of the tools.
+            let asked: Vec<String> = collect_urls(select)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|url| source::classify(url).ok())
+                .map(|source| source.url)
+                .collect();
             for (site, file) in login::saved() {
+                let hosts = site.url_hosts();
+                if !asked
+                    .iter()
+                    .any(|url| fincast_ytdlp::host_matches(url, &hosts))
+                {
+                    continue;
+                }
                 tracing::info!("using your fincast login for {} links", site.label());
-                site_cookies.push((site.url_hosts(), file));
+                site_cookies.push((hosts, file));
             }
         }
         if let Some(engine) = &tools.container {

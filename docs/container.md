@@ -94,9 +94,12 @@ stdin/stdout, because ffmpeg and ffprobe need to seek in many formats (MP4
 audio keeps its index at the end), and `--split` writes several files.
 
 If you pass `--cookies FILE`, fincast puts a private copy of the file into the
-scratch folder for yt-dlp; your own file is not mounted and not modified.
+scratch folder for yt-dlp; your own file is not mounted and not modified. The
+same goes for a login made with `fincast login`, and only when the run has
+links for that login's site.
 
-Containers run as your user, are removed after each call (`--rm`), and cost
+Containers run as your user, without any Linux capabilities and without the
+right to gain new privileges, are removed after each call (`--rm`), and cost
 roughly a second of start-up per tool call on Docker Desktop.
 
 ## Settings

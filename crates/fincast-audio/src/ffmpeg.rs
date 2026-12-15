@@ -22,6 +22,10 @@ pub const FFMPEG_INSTALL_HINT: &str = "install ffmpeg (https://ffmpeg.org/downlo
      `brew install ffmpeg`, `sudo apt install ffmpeg`, `winget install ffmpeg`), then run \
      `fincast doctor`";
 
+/// Cookies.txt content for yt-dlp (see `fincast-ytdlp`); removed from the
+/// environment of ffmpeg and ffprobe.
+const COOKIES_ENV: &str = "FINCAST_COOKIES";
+
 /// EBU R128 loudness target for `--normalize`: -16 LUFS suits speech in noisy places.
 const LOUDNORM_FILTER: &str = "loudnorm=I=-16:TP=-1.5:LRA=11";
 
@@ -134,6 +138,8 @@ impl Ffmpeg {
         };
         command
             .args(&args)
+            // These programs parse files from the internet and need no secrets.
+            .env_remove(COOKIES_ENV)
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .output()

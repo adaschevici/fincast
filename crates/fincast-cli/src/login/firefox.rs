@@ -51,6 +51,7 @@ pub fn start(
     let child = command
         .args(extra_args)
         .arg(url)
+        .env_remove(fincast_ytdlp::COOKIES_ENV)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -87,7 +88,8 @@ pub fn read_cookies(profile: &Path) -> anyhow::Result<Vec<Cookie>> {
     if !database.is_file() {
         return Ok(Vec::new());
     }
-    let scratch = tempfile::TempDir::with_prefix("fincast-cookies-")
+    // The copy holds every cookie of the session: nobody else may read it.
+    let scratch = crate::context::private_temp_dir("fincast-cookies-")
         .context("could not create a scratch directory")?;
     let copy = scratch.path().join("cookies.sqlite");
     std::fs::copy(&database, &copy).context("could not copy the browser's cookie database")?;

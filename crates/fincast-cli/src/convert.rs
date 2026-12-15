@@ -208,7 +208,13 @@ impl Job<'_> {
                 Ok((files, backend)) => {
                     if let Some(previous) = previous {
                         // --force: drop files from the earlier run that were not overwritten.
-                        for stale in previous.files.iter().filter(|file| !files.contains(file)) {
+                        // The names come from the folder's manifest, a file anyone
+                        // could have edited: only plain file names are followed.
+                        for stale in previous
+                            .files
+                            .iter()
+                            .filter(|file| !files.contains(file) && crate::sync::safe_name(file))
+                        {
                             let _ = std::fs::remove_file(folder_path.join(stale));
                         }
                     }

@@ -7,7 +7,10 @@ with the MP3 folders.
 
 1. Create a **private** repository on GitHub (any name, for example
    `my-swim-audio`). Private matters: artifacts of a public repository can be
-   downloaded by anyone who is signed in to GitHub.
+   downloaded by anyone who is signed in to GitHub, and its run logs, which
+   show the links you pasted, can be read by everyone. The `Convert to MP3`
+   workflow that ships in the fincast repository itself refuses to run while
+   that repository is public, for the same reason.
 2. In that repository, add a file `.github/workflows/convert.yml` with:
 
    ```yaml

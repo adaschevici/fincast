@@ -384,7 +384,8 @@ Phases 0 and 1 are implemented (first version, December 2026). Decisions taken a
 - **Third-party executables live in a container; fincast runs on the host** (decided by the maintainer,
   December 2026, instead of a `fincast setup` command that downloads tools onto the host).
   With `--tools container`, `fincast-cli::container::Engine` turns every tool call into
-  `docker run --rm --init --user <owner> --mount <scratch>=<scratch> IMAGE tool ...` through the
+  `docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges --user <owner>
+  --mount <scratch>=<scratch> IMAGE tool ...` through the
   `with_launcher` hooks on `YtDlp` and `Ffmpeg`. Rules to keep:
   - The session's scratch directory is the only mount, under the same path on both sides. Files
     are exchanged through it, not through pipes (ffmpeg needs seekable input, `--split` writes
@@ -466,6 +467,23 @@ Phases 0 and 1 are implemented (first version, December 2026). Decisions taken a
     container.
   - **Not run on macOS yet** (2026-12-14): the helper is checked for syntax and types only. The
     list of what to try is in `docs/record.md`; update this entry when it has been run on a Mac.
+- **Security rules added by the audit before the repository went public** (0.2.2). Keep them:
+  - Nothing personal in the repository: examples, tests and fixtures use invented links, ids and
+    titles, never ones a real person converted. No names, accounts or local paths in files or
+    commit messages.
+  - A browser profile that held a sign-in never stays behind: `fincast login` and `fincast logout`
+    delete `logins/browser-profile-*` left by an interrupted login, as `record` does for
+    `recording/session-profile-*`.
+  - Scratch directories that can hold cookies are owner-only (`context::private_temp_dir`).
+  - `FINCAST_COOKIES` (cookies.txt content) is removed from the environment of every program
+    fincast starts for a conversion (yt-dlp, ffmpeg, ffprobe, browsers); yt-dlp gets a file.
+  - A saved login is offered (and, in container mode, copied into the scratch directory) only
+    when the run has links for that login's site.
+  - A name read from a file (`.fincast.json`, `.fincast-sync.json`) passes `sync::safe_name`
+    before it is joined onto a path. A page handed to a browser is an http(s) address.
+  - Workflows pin actions to commits, check out without keeping the token, and
+    `convert.yml` refuses to run in a public repository unless the repository variable
+    `FINCAST_ALLOW_PUBLIC` is `true` (run logs and artifacts there are public).
 - **yt-dlp needs a JavaScript runtime for YouTube.** fincast relies on yt-dlp finding Deno on
   PATH; the image and the Action install it, and `doctor` reports it.
 - Fixtures under `fixtures/ytdlp/` for YouTube, LinkedIn and Apple episodes are hand-written;

@@ -410,6 +410,7 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
         }
         command
             .arg(url)
+            .env_remove(fincast_ytdlp::COOKIES_ENV)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

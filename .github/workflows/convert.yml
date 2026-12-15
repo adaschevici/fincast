@@ -43,8 +43,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # Logs and artifacts of a public repository are open to everyone: the
+      # links you paste and the MP3s would be public. Set the repository
+      # variable FINCAST_ALLOW_PUBLIC to "true" if that is what you want.
+      - name: Refuse to run in a public repository
+        if: ${{ github.event.repository.private == false && vars.FINCAST_ALLOW_PUBLIC != 'true' }}
+        run: |
+          echo "::error::This repository is public, so the links and the MP3s of this run would be public too. Run conversions from a private repository (docs/github-action.md)."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12
+        with:
+          toolchain: stable
       - uses: ./
         with:
           urls: ${{ inputs.urls }}

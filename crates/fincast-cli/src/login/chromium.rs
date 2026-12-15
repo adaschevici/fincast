@@ -46,6 +46,7 @@ pub fn start(
         .arg("--remote-debugging-pipe")
         .args(extra_args)
         .arg(url)
+        .env_remove(fincast_ytdlp::COOKIES_ENV)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

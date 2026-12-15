@@ -30,6 +30,24 @@ pub const DEFAULT_PROGRAM: &str = "yt-dlp";
 pub const INSTALL_HINT: &str = "install it from https://github.com/yt-dlp/yt-dlp#installation \
      (for example `pipx install yt-dlp`), then run `fincast doctor`";
 
+/// The environment variable that carries cookies.txt *content* (how a CI
+/// secret arrives). fincast turns it into a private file; no program it
+/// starts needs the variable itself, so it is taken out of their environment.
+pub const COOKIES_ENV: &str = "FINCAST_COOKIES";
+
+/// Whether `url` points at one of `hosts` or at a subdomain of one.
+pub fn host_matches(url: &str, hosts: &[String]) -> bool {
+    let Some(host) = url::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+    else {
+        return false;
+    };
+    hosts
+        .iter()
+        .any(|site| host == *site || host.ends_with(&format!(".{site}")))
+}
+
 /// Handle to a yt-dlp installation.
 #[derive(Debug)]
 pub struct YtDlp {
@@ -80,14 +98,10 @@ impl YtDlp {
         if let Some(cookies) = &self.cookies {
             return Some(cookies);
         }
-        let host = url::Url::parse(url?).ok()?.host_str()?.to_ascii_lowercase();
+        let url = url?;
         self.site_cookies
             .iter()
-            .find(|(hosts, _)| {
-                hosts
-                    .iter()
-                    .any(|site| host == *site || host.ends_with(&format!(".{site}")))
-            })
+            .find(|(hosts, _)| host_matches(url, hosts))
             .map(|(_, file)| file.as_path())
     }
 
@@ -159,7 +173,12 @@ impl YtDlp {
         if let Some(url) = url {
             command.args(self.base_args(url));
         }
-        command.args(&args).stdin(Stdio::null()).kill_on_drop(true);
+        command
+            .args(&args)
+            // yt-dlp gets cookies as a file, and only for the links they are for.
+            .env_remove(COOKIES_ENV)
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
         // The cookies path is not secret but there is no reason to log it.
         tracing::debug!(program = %self.program.display(), args = ?args, "running yt-dlp");
         let output = command.output().await.map_err(|err| {

@@ -69,6 +69,36 @@ pub fn file_for(site: Site) -> Option<PathBuf> {
     logins_dir().map(|dir| dir.join(format!("{}.cookies.txt", site.key())))
 }
 
+/// Folder names of the temporary browser profiles `fincast login` makes
+/// start with this.
+const PROFILE_PREFIX: &str = "browser-profile-";
+
+/// Deletes the temporary profiles of logins that did not get to delete their
+/// own (stopped with Ctrl-C, a crash). Such a profile holds a signed-in
+/// session, so it must not stay. Returns how many there were.
+///
+/// A login that is running right now would lose its profile too; logging in
+/// is one at a time.
+pub fn remove_leftover_profiles() -> usize {
+    let Some(dir) = logins_dir() else {
+        return 0;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(PROFILE_PREFIX)
+                && entry.path().is_dir()
+        })
+        .filter(|entry| std::fs::remove_dir_all(entry.path()).is_ok())
+        .count()
+}
+
 /// The logins that exist right now.
 pub fn saved() -> Vec<(Site, PathBuf)> {
     Site::ALL
@@ -86,6 +116,13 @@ pub fn logout(args: &LogoutArgs) -> anyhow::Result<Outcome> {
         (None, true) => Vec::new(),
         (None, false) => Site::ALL.to_vec(),
     };
+    let leftovers = remove_leftover_profiles();
+    if leftovers > 0 {
+        println!(
+            "Removed {leftovers} temporary browser profile(s) that an interrupted `fincast login` \
+             left behind."
+        );
+    }
     for site in sites {
         match file_for(site) {
             Some(file) if file.is_file() => {
@@ -152,7 +189,10 @@ mod unix {
 
     use super::browser::{self, Family};
     use super::cookies::{self, Cookie};
-    use super::{Config, LoginArgs, Outcome, Site, chromium, file_for, firefox};
+    use super::{
+        Config, LoginArgs, Outcome, PROFILE_PREFIX, Site, chromium, file_for, firefox,
+        remove_leftover_profiles,
+    };
 
     /// A browser running on the temporary profile.
     pub(crate) trait BrowserSession {
@@ -340,6 +380,13 @@ mod unix {
 
     pub fn run(args: &LoginArgs, config: &Config) -> anyhow::Result<Outcome> {
         let site = args.site;
+        if let Some(url) = args.start_url.as_deref()
+            && !(url.starts_with("https://") || url.starts_with("http://"))
+        {
+            // The page is handed to the browser as an argument: it has to be
+            // an address, never something the browser could read as an option.
+            bail!("--start-url expects an http or https address, not '{url}'");
+        }
         let spec = spec_for(site, args.start_url.as_deref());
         if args.record {
             return sign_in_for_recording(args, config, &spec);
@@ -357,9 +404,17 @@ mod unix {
             .with_context(|| format!("could not create {}", dir.display()))?;
 
         let browser = browser::find(args.browser.as_deref().or(config.browser.as_deref()))?;
+        // A login that was interrupted could not delete its signed-in profile.
+        let leftovers = remove_leftover_profiles();
+        if leftovers > 0 {
+            println!(
+                "Deleted {leftovers} temporary browser profile(s) an interrupted login left behind."
+            );
+        }
         // The profile lives next to the logins (owner-only) and is deleted afterwards.
         let profile = tempfile::Builder::new()
-            .prefix("browser-profile-")
+            .prefix(PROFILE_PREFIX)
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .tempdir_in(dir)
             .context("could not create a temporary browser profile")?;
 

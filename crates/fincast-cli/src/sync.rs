@@ -240,9 +240,17 @@ fn stamp_dir(dir: &Path, time: SystemTime) {
     let _ = (dir, time);
 }
 
-/// A name from the record that is safe to join onto the device's path.
-fn safe_name(name: &str) -> bool {
-    !name.is_empty() && !is_hidden(name) && !name.contains(['/', '\\'])
+/// A name read from a file (the device's record, a folder's manifest) that is
+/// safe to join onto a path: exactly one plain component, so it can neither
+/// leave the folder nor (on Windows) name another drive.
+pub(crate) fn safe_name(name: &str) -> bool {
+    use std::path::Component;
+    let mut parts = Path::new(name).components();
+    let plain = matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(part)), None) if part == std::ffi::OsStr::new(name)
+    );
+    plain && !is_hidden(name) && !name.contains(['/', '\\'])
 }
 
 fn read_record(to: &Path) -> Record {
@@ -900,6 +908,29 @@ pub fn sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plain_names_are_joined_onto_a_path() {
+        for good in ["01 First Show", "001 - A.mp3", "a..b", "name.with.dots.mp3"] {
+            assert!(safe_name(good), "{good:?}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "../outside.mp3",
+            "a/b.mp3",
+            "a\\b.mp3",
+            "/etc/passwd",
+            "folder/",
+        ] {
+            assert!(!safe_name(bad), "{bad:?}");
+        }
+        // On Windows `C:name` would leave the folder for another drive.
+        #[cfg(windows)]
+        assert!(!safe_name("C:name.mp3"));
+    }
 
     fn write(path: &Path, bytes: &[u8]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

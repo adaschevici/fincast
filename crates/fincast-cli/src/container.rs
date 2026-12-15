@@ -174,7 +174,14 @@ impl Engine {
     /// `work` is mounted under its own path and is all the tool can see of the
     /// host. Without `network` the container has none.
     pub fn launcher(&self, work: &Path, network: bool) -> (PathBuf, Vec<OsString>) {
-        let mut args: Vec<OsString> = vec!["run".into(), "--rm".into(), "--init".into()];
+        let mut args: Vec<OsString> = vec![
+            "run".into(),
+            "--rm".into(),
+            "--init".into(),
+            // The tools only read and write files in the scratch directory.
+            "--cap-drop=ALL".into(),
+            "--security-opt=no-new-privileges".into(),
+        ];
         let network_chosen = self
             .run_args
             .iter()
@@ -244,6 +251,11 @@ mod tests {
         assert_eq!(program, PathBuf::from("docker"));
         let args = words(&args);
         assert_eq!(args[..3], ["run", "--rm", "--init"]);
+        assert!(args.contains(&"--cap-drop=ALL".to_owned()), "{args:?}");
+        assert!(
+            args.contains(&"--security-opt=no-new-privileges".to_owned()),
+            "{args:?}"
+        );
         assert_eq!(args.last().unwrap(), "fincast-tools:test");
         let mounts: Vec<_> = args
             .iter()

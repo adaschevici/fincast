@@ -1668,6 +1668,151 @@ fn login_saves_nothing_when_the_window_is_not_logged_in() {
     assert_eq!(sandbox.opened_page(), "https://www.youtube.com/account");
 }
 
+#[test]
+fn an_interrupted_login_leaves_no_signed_in_profile_behind() {
+    let sandbox = Sandbox::new();
+    let logins = sandbox.dir.path().join("logins");
+    let stale = logins.join("browser-profile-stale");
+    let leave_one_behind = || {
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("cookies.sqlite"), "a signed-in session").unwrap();
+    };
+
+    // The next login deletes what an interrupted one could not.
+    leave_one_behind();
+    let output = sandbox.login(&[(".youtube.com", "SAPISID", "x")], "\n");
+    assert_exit(&output, 0);
+    assert!(!stale.exists(), "the next login deletes the leftover");
+    assert!(
+        text(&output.stdout).contains("an interrupted login left behind"),
+        "{}",
+        text(&output.stdout)
+    );
+
+    // So does logging out, also of one site only.
+    leave_one_behind();
+    let output = sandbox
+        .command("rss-feed.json")
+        .args(["logout", "linkedin"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(!stale.exists(), "logout deletes the leftover");
+    assert!(
+        sandbox.login_file().exists(),
+        "the other site's login stays"
+    );
+    assert_eq!(files_in(&logins), ["youtube.cookies.txt"]);
+}
+
+#[test]
+fn the_login_page_has_to_be_an_address() {
+    let sandbox = Sandbox::new();
+    let firefox = sandbox.dir.path().join("firefox");
+    std::fs::write(&firefox, FAKE_FIREFOX).unwrap();
+    std::fs::set_permissions(&firefox, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let output = sandbox
+        .command("youtube-playlist.json")
+        .args(["login", "youtube", "--browser"])
+        .arg(&firefox)
+        .arg("--start-url=--remote-debugging-port=9222")
+        .env(
+            "FAKE_FIREFOX_PROFILE_LOG",
+            sandbox.dir.path().join("profile.log"),
+        )
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    assert!(
+        text(&output.stderr).contains("--start-url expects an http or https address"),
+        "{}",
+        text(&output.stderr)
+    );
+    assert!(!sandbox.login_file().exists());
+    assert!(
+        !sandbox.dir.path().join("profile.log").exists(),
+        "no browser was started"
+    );
+}
+
+#[test]
+fn a_run_only_gets_the_logins_its_links_are_for() {
+    let sandbox = Sandbox::new();
+    let logins = sandbox.dir.path().join("logins");
+    std::fs::create_dir_all(&logins).unwrap();
+    for site in ["youtube", "linkedin"] {
+        std::fs::write(
+            logins.join(format!("{site}.cookies.txt")),
+            "# Netscape HTTP Cookie File\n",
+        )
+        .unwrap();
+    }
+    // In container mode a login is copied into the folder the tools can see:
+    // a YouTube run must not bring the LinkedIn login along.
+    let output = sandbox
+        .container_command("youtube-playlist.json")
+        .args(["-v", "plan", PLAYLIST_URL])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("fincast login for YouTube links"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("LinkedIn"), "{stderr}");
+    let calls = sandbox.engine_calls().join("\n");
+    assert!(calls.contains("/cookies-login-0.txt"), "{calls}");
+    assert!(!calls.contains("/cookies-login-1.txt"), "{calls}");
+
+    // A podcast run gets none of them.
+    let output = sandbox
+        .command("rss-feed.json")
+        .args(["-v", "plan", FEED_URL])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(
+        !text(&output.stderr).contains("fincast login for"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+#[test]
+fn the_cookie_secret_is_not_handed_on_to_the_tools() {
+    let sandbox = Sandbox::new();
+    // A stand-in yt-dlp that would give the secret away if it could see it.
+    let tool = sandbox.dir.path().join("yt-dlp-env");
+    std::fs::write(
+        &tool,
+        format!(
+            "#!/bin/sh\nprintf 'FINCAST_COOKIES=[%s]\\n' \"${{FINCAST_COOKIES:-}}\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
+            sandbox.dir.path().join("env.log").display(),
+            sandbox.ytdlp().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let output = sandbox
+        .command("rss-feed.json")
+        .env("FINCAST_YTDLP", &tool)
+        .env(
+            "FINCAST_COOKIES",
+            "# Netscape HTTP Cookie File\nSECRET-COOKIE-VALUE\n",
+        )
+        .args(["plan", FEED_URL])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let seen = std::fs::read_to_string(sandbox.dir.path().join("env.log")).unwrap();
+    assert!(seen.contains("FINCAST_COOKIES=[]"), "{seen}");
+    assert!(!seen.contains("SECRET"), "{seen}");
+    // It still reaches yt-dlp the intended way, as a private file.
+    assert!(sandbox.ytdlp_log().contains("--cookies "));
+}
+
 /// The Chromium route against a real browser: `cargo test -- --ignored real_chrome`.
 /// A local page plays the site and sets the cookies a login would.
 #[test]
