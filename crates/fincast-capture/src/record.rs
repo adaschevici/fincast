@@ -95,7 +95,24 @@ pub struct Recording {
     pub duration: Duration,
     /// Why it ended.
     pub stop: Stop,
+    /// Places where the sound source delivered nothing for a while: the
+    /// frame the recording had reached, and how long the pause was. Such a
+    /// pause is not in the file.
+    pub breaks: Vec<(u64, Duration)>,
 }
+
+/// A point in a recording that the caller asked to remember.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark<M> {
+    /// How many frames the recording had when the mark was made.
+    pub frame: u64,
+    /// What the caller wanted to remember.
+    pub value: M,
+}
+
+/// A pause in delivery of at least this long is noted in
+/// [`Recording::breaks`].
+const BREAK: Duration = Duration::from_millis(750);
 
 /// The decisions, without clocks or threads: time is passed in.
 struct Gate {
@@ -111,6 +128,9 @@ struct Gate {
     quiet_frames: u64,
     /// When the last sound arrived.
     loud_at: Duration,
+    /// When audio last arrived, loud or not.
+    audio_at: Option<Duration>,
+    breaks: Vec<(u64, Duration)>,
 }
 
 impl Gate {
@@ -124,7 +144,14 @@ impl Gate {
             loud_until: 0,
             quiet_frames: 0,
             loud_at: Duration::ZERO,
+            audio_at: None,
+            breaks: Vec::new(),
         }
+    }
+
+    /// Frames in the file so far.
+    fn frames(&self) -> u64 {
+        self.wav.as_ref().map_or(0, WavWriter::frames)
     }
 
     fn frames_in(&self, time: Duration, format: Format) -> u64 {
@@ -184,6 +211,13 @@ impl Gate {
         let Some(format) = self.format else {
             return Err(Error::Protocol("audio before its format".into()));
         };
+        if let (Some(wav), Some(last)) = (&self.wav, self.audio_at) {
+            let pause = now.saturating_sub(last);
+            if pause >= BREAK {
+                self.breaks.push((wav.frames(), pause));
+            }
+        }
+        self.audio_at = Some(now);
         let channels = usize::from(format.channels);
         // Decide in steps of about 50 ms, however large the messages are.
         let step = ((format.sample_rate as usize / 20).max(1)) * channels;
@@ -280,12 +314,15 @@ impl Gate {
         };
         let tail = (self.settings.tail.as_secs_f64() * f64::from(format.sample_rate)) as u64;
         let frames = wav.finish(Some(self.loud_until + tail))?;
+        let mut breaks = self.breaks;
+        breaks.retain(|(frame, _)| *frame < frames);
         Ok(Recording {
             path: self.path,
             sample_rate: format.sample_rate,
             channels: format.channels,
             duration: Duration::from_secs_f64(frames as f64 / f64::from(format.sample_rate)),
             stop,
+            breaks,
         })
     }
 }
@@ -308,11 +345,26 @@ pub fn record(
     events: &Receiver<Event>,
     path: &Path,
     settings: &Settings,
-    mut on_progress: impl FnMut(&Progress),
+    on_progress: impl FnMut(&Progress),
 ) -> Result<Recording> {
+    record_marked(events, path, settings, on_progress, Vec::<()>::new)
+        .map(|(recording, _)| recording)
+}
+
+/// Like [`record`], and remembers where the recording was whenever `poll`
+/// returns something. `poll` is called for every message and at least four
+/// times a second, so it must not wait for anything.
+pub fn record_marked<M>(
+    events: &Receiver<Event>,
+    path: &Path,
+    settings: &Settings,
+    mut on_progress: impl FnMut(&Progress),
+    mut poll: impl FnMut() -> Vec<M>,
+) -> Result<(Recording, Vec<Mark<M>>)> {
     let started = Instant::now();
     let mut gate = Gate::new(path, settings);
     let mut reported = Duration::ZERO;
+    let mut marks: Vec<Mark<M>> = Vec::new();
     let stop = loop {
         let stop = match events.recv_timeout(Duration::from_millis(250)) {
             Ok(Event::Message(message)) => gate.on_message(message, started.elapsed())?,
@@ -327,12 +379,20 @@ pub fn record(
         if let Some(stop) = gate.on_tick(now)? {
             break stop;
         }
+        let frame = gate.frames();
+        marks.extend(poll().into_iter().map(|value| Mark { frame, value }));
         if now.saturating_sub(reported) >= Duration::from_millis(500) {
             reported = now;
             on_progress(&gate.progress(now));
         }
     };
-    gate.finish(stop)
+    let recording = gate.finish(stop)?;
+    // The end of the file is cut back to the last sound.
+    let frames = (recording.duration.as_secs_f64() * f64::from(recording.sample_rate)) as u64;
+    for mark in &mut marks {
+        mark.frame = mark.frame.min(frames);
+    }
+    Ok((recording, marks))
 }
 
 #[cfg(test)]
@@ -558,6 +618,64 @@ mod tests {
         let error = record(&receiver, &path, &settings(), |_| {}).unwrap_err();
         assert!(matches!(error, Error::Helper(_)), "{error}");
         drop(sender);
+    }
+
+    #[test]
+    fn marks_remember_where_the_recording_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.wav");
+        let (sender, receiver) = channel();
+        for message in [format(), sound(2.0), sound(1.0), silence(6.0), sound(1.0)] {
+            sender.send(Event::Message(message)).unwrap();
+        }
+        let mut calls = 0;
+        let (recording, marks) = record_marked(
+            &receiver,
+            &path,
+            &settings(),
+            |_| {},
+            || {
+                calls += 1;
+                match calls {
+                    1 => vec!["before any sound"],
+                    3 => vec!["after three seconds", "and another"],
+                    _ => Vec::new(),
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(recording.stop, Stop::Silence);
+        let at: Vec<(u64, &str)> = marks.iter().map(|mark| (mark.frame, mark.value)).collect();
+        assert_eq!(
+            at,
+            [
+                (0, "before any sound"),
+                (u64::from(RATE) * 3, "after three seconds"),
+                (u64::from(RATE) * 3, "and another"),
+            ]
+        );
+        drop(sender);
+    }
+
+    #[test]
+    fn a_pause_in_delivery_is_noted() {
+        let mut run = run(&settings());
+        let at = |seconds: u64| Duration::from_secs(seconds);
+        let gate = &mut run.gate;
+        gate.on_message(format(), at(0)).unwrap();
+        // Before the recording starts, pauses mean nothing.
+        gate.on_message(silence(1.0), at(0)).unwrap();
+        gate.on_message(sound(2.0), at(9)).unwrap();
+        gate.on_message(sound(2.0), at(9)).unwrap();
+        // The source went away for four seconds; nothing was delivered.
+        gate.on_message(sound(2.0), at(13)).unwrap();
+        gate.on_message(silence(1.0), at(13)).unwrap();
+        // A pause after the last sound falls off with the trailing silence.
+        gate.on_message(silence(1.0), at(20)).unwrap();
+        let recording = run.gate.finish(Stop::Silence).unwrap();
+        // 0.3 s of the silence before, then 4 s of sound, then the pause.
+        let frame = (4.3 * f64::from(RATE)) as u64;
+        assert_eq!(recording.breaks, [(frame, Duration::from_secs(4))]);
     }
 
     #[test]

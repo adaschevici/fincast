@@ -12,6 +12,8 @@
 //! * [`tap`]: starts the helper and turns its output into [`Event`]s.
 //! * [`record`](mod@record): decides where the recording starts and ends
 //!   (first sound, lasting silence) and writes the WAV file.
+//! * [`tracks`]: cuts a long recording into the songs it holds.
+//! * [`session`]: reads which page a Firefox profile of fincast's is showing.
 //! * [`helper`]: where the helper program comes from.
 //! * [`wav`] and [`tone`]: the file format, and a test tone for self-checks.
 //!
@@ -22,12 +24,14 @@
 pub mod helper;
 pub mod protocol;
 pub mod record;
+pub mod session;
 pub mod tap;
 pub mod tone;
+pub mod tracks;
 pub mod wav;
 
 pub use protocol::Message;
-pub use record::{Progress, Recording, Settings, Stage, Stop, record};
+pub use record::{Mark, Progress, Recording, Settings, Stage, Stop, record, record_marked};
 pub use tap::{Event, Tap};
 
 /// What can go wrong while recording.
@@ -42,6 +46,9 @@ pub enum Error {
     /// Nothing audible arrived.
     #[error("{0}")]
     NoSound(String),
+    /// A recording could not be cut into its songs.
+    #[error("{0}")]
+    Tracks(String),
     /// The helper sent something that is not part of the protocol.
     #[error("the recorder sent data fincast does not understand: {0}")]
     Protocol(String),

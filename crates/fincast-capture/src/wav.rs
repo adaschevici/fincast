@@ -95,7 +95,7 @@ impl WavWriter {
     }
 }
 
-fn header(sample_rate: u32, channels: u16, data_bytes: u32) -> [u8; 44] {
+pub(crate) fn header(sample_rate: u32, channels: u16, data_bytes: u32) -> [u8; 44] {
     let block_align = channels * 2;
     let byte_rate = sample_rate * u32::from(block_align);
     let mut header = [0u8; 44];
