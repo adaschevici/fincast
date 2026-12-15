@@ -26,7 +26,7 @@ bot checks. See [What it will not do](#what-it-will-not-do).
 > kept in a container. On a Mac, `fincast record` can play a video in a browser
 > and record it instead of downloading it (a prototype, see
 > [docs/record.md](docs/record.md)). Native Rust backends and the
-> browser extension come next; see the roadmap in [CLAUDE.md](CLAUDE.md).
+> browser extension come next.
 
 ## What you get
 
@@ -307,7 +307,7 @@ Layout: `crates/fincast-core` (pure, builds for WebAssembly: models, pipeline
 traits, naming, tagging, manifest), `fincast-sources` (native resolvers; today
 the Apple feed lookup), `fincast-audio` (ffmpeg transcoding, tagged MP3
 writing), `fincast-ytdlp` (yt-dlp backend), `fincast-cli` (the `fincast`
-binary). Architecture, rules and roadmap are in [CLAUDE.md](CLAUDE.md).
+binary).
 
 ## License
 
