@@ -108,6 +108,7 @@ fn a_video() -> Vec<Message> {
 const FAKE_BROWSER: &str = r#"#!/bin/sh
 printf '%s\n' "$@" > "$FAKE_BROWSER_LOG.args"
 echo $$ > "$FAKE_BROWSER_LOG.pid"
+echo "${MOZ_WINDOW_OCCLUSION-unset}" > "$FAKE_BROWSER_LOG.occlusion"
 echo "$3" >> "$FAKE_BROWSER_LOG.profiles"
 cp "$3/user.js" "$FAKE_BROWSER_LOG.prefs"
 ls -ld "$3" | cut -c1-10 > "$FAKE_BROWSER_LOG.mode"
@@ -292,6 +293,11 @@ fn a_recording_becomes_a_tagged_mp3_like_a_download() {
     );
     let prefs = sandbox.read("browser.prefs");
     assert!(prefs.contains("\"media.autoplay.default\", 0"), "{prefs}");
+    assert_eq!(
+        sandbox.read("browser.occlusion").trim(),
+        "0",
+        "Firefox is told that a covered window still counts as visible"
+    );
     assert_eq!(
         sandbox.read("browser.mode").trim(),
         "drwx------",
@@ -826,6 +832,81 @@ fn one_run_signs_in_once_and_leaves_no_profile_behind() {
     let profiles = sandbox.read("browser.profiles");
     let profiles: Vec<&str> = profiles.lines().collect();
     assert_ne!(profiles[2], profiles[0]);
+}
+
+/// Stand-in for a Chromium browser: notes its arguments and waits to be told
+/// to quit.
+const FAKE_CHROMIUM: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > "$FAKE_BROWSER_LOG.args"
+echo "${MOZ_WINDOW_OCCLUSION-unset}" > "$FAKE_BROWSER_LOG.occlusion"
+trap 'exit 0' TERM
+while :; do sleep 0.1; done
+"#;
+
+#[test]
+fn a_chosen_chromium_browser_keeps_playing_out_of_sight() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new(&a_video());
+    executable(&sandbox.path("chrome"), FAKE_CHROMIUM);
+    let output = sandbox
+        .command("linkedin-event.json")
+        .args([
+            "record",
+            EVENT,
+            "--title",
+            "In Chrome",
+            "--silence",
+            "2",
+            "-o",
+        ])
+        .arg(sandbox.out())
+        .arg("--browser")
+        .arg(sandbox.path("chrome"))
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(
+        sandbox
+            .out()
+            .join("01 LinkedIn/001 - In Chrome.mp3")
+            .is_file(),
+        "{}",
+        text(&output.stderr)
+    );
+
+    let args = sandbox.read("browser.args");
+    let args: Vec<&str> = args.lines().collect();
+    assert!(args[0].starts_with("--user-data-dir="), "{args:?}");
+    assert!(
+        args[0].contains("/recording/session-profile-"),
+        "a profile made for this run: {args:?}"
+    );
+    assert!(
+        args.contains(&"--disable-backgrounding-occluded-windows"),
+        "a covered window still counts as visible: {args:?}"
+    );
+    assert!(
+        args.contains(&"--autoplay-policy=no-user-gesture-required"),
+        "{args:?}"
+    );
+    assert_eq!(
+        args.last().copied(),
+        Some("https://www.linkedin.com/events/7100000000000000001/comments/")
+    );
+    // Nothing that attaches to the page or lets another program drive it.
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.contains("remote-debugging") || arg.contains("enable-automation")),
+        "{args:?}"
+    );
+    assert_eq!(
+        sandbox.read("browser.occlusion").trim(),
+        "unset",
+        "the Firefox setting is for Firefox only"
+    );
 }
 
 #[test]

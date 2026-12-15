@@ -15,7 +15,7 @@ Downloading with yt-dlp stays exactly as it was (`fincast convert`,
 `fincast login` without `--record`). Recording is never chosen for you: you
 ask for it with `fincast record`, or `fincast convert --backend record`.
 
-> **Status: prototype (0.2.4).** Everything except the part that talks to
+> **Status: prototype (0.2.5).** Everything except the part that talks to
 > macOS's sound system is tested. That part, the small recorder program, was
 > written against Apple's documentation and two open-source programs that do
 > the same thing, and checked for syntax and types, but it has **not been run
@@ -36,9 +36,10 @@ What fincast does and does not do while recording:
   this run and deleted when the run ends. The browser you use every day, and
   its profile, are not touched and can stay open.
 - It does **not** attach anything to that browser: no debugging connection, no
-  automation, no extension, nothing typed or clicked in the page. The one
-  thing it sets is the browser's own "allow videos to start with sound"
-  preference, in its own profile.
+  automation, no extension, nothing typed or clicked in the page. It sets
+  two of the browser's own settings, for that browser instance only: videos
+  may start with sound, and a window that is covered or on another desktop
+  still counts as visible (see [Out of sight](#out-of-sight)).
 - It does **not** read or copy cookies. No cookie file exists for yt-dlp to
   use; with `--title`, fincast itself sends nothing to the site at all.
 - It records with a macOS facility for exactly this (a "process tap"), which
@@ -119,6 +120,42 @@ background or on another desktop, and it is silent unless you pass `--listen`.
 Keep working in your own browser; only the sound of fincast's browser is
 recorded, not other programs, not notifications, not the microphone.
 
+### Out of sight
+
+Some players pause, or go silent, when their page is no longer visible.
+LinkedIn's does. Browsers tell a page that it is hidden when its window is
+minimised, when another tab is in front, and also when the window is fully
+covered or on another desktop (Mission Control space). fincast starts its
+browser so that the last two do not count as hidden:
+
+- Firefox: the environment variable `MOZ_WINDOW_OCCLUSION=0`. Firefox reads
+  it on macOS in current releases (seen in the source of 162; the ESR 140
+  line does not have it). An older Firefox ignores it and behaves as before.
+- Chrome, Chromium, Brave, Edge: the switch
+  `--disable-backgrounding-occluded-windows`.
+
+So the recording window can be covered or left on another desktop. Do not
+minimise it and do not put another tab in front of the video: that is still
+hidden, by any browser's rules.
+
+A page can also watch whether its window has the keyboard focus. No browser
+setting changes that, and fincast does nothing about it. If a video stops
+whenever you click into another program even though the window is visible,
+record it while you are away from the computer.
+
+Which browser plays is yours to choose, per run or in the config file:
+
+```
+fincast record URL --browser chrome
+```
+
+```toml
+browser = "chrome"
+```
+
+Known names are `firefox`, `chrome`, `chromium`, `brave` and `edge`; the path
+of a browser program works too. Without a choice, Firefox is tried first.
+
 It takes as long as the videos are. 90 minutes of talks take 90 minutes, plus
 about a minute of conversion.
 
@@ -198,6 +235,12 @@ exists.
   length it stops there. With `--title`, or on a sign-in page, it does not
   know the length: switch the player's "autoplay next" off, or close the
   window when the video ends.
+- **A mix that YouTube makes for you is one recording.** A real playlist is
+  recorded video by video, because fincast can read its list from the public
+  page. A mix that YouTube puts together for your account has no public
+  list, and fincast does not look into the page, so it cannot tell where one
+  song ends: everything played lands in one file, until silence,
+  `--max-minutes`, or the window is closed.
 - **Silence ends a recording.** A video with more than `--silence` seconds of
   complete silence in the middle is cut there. fincast warns when a recording
   is much shorter than the video's known length.
@@ -216,6 +259,7 @@ exists.
 | `recording: needs macOS 14.2 or later` | The macOS facility fincast records with does not exist on this version. Use the download path. |
 | `no sound arrived within 10:00` | The video never started (press play; sign in), or macOS did not let fincast listen (run `fincast doctor --record-test`). |
 | `macOS did not create the recording tap (error ...)` or a similar line naming a step | The recorder's call to macOS failed. Please report the whole line; the number says which rule was hit. |
+| The video pauses or goes silent when its window is out of sight | See [Out of sight](#out-of-sight). With Firefox this needs a current release; `--browser chrome` is the other route. A pause longer than `--silence` seconds ends the recording, so raise `--silence` while you try. |
 | The recording has a different video's sound in it | The player moved on. See "A player that goes on to the next video". |
 | You hear the video although `--listen` was not given | Recording still works; only the muting did not. Please report it. |
 

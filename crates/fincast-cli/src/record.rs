@@ -385,8 +385,22 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
         Ok(profile)
     }
 
+    /// Firefox reads this from its environment: any value but "1" stops it
+    /// from treating a covered window as hidden (current releases on macOS and
+    /// Windows; older ones ignore it).
+    const FIREFOX_OCCLUSION_ENV: &str = "MOZ_WINDOW_OCCLUSION";
+
+    /// Chromium's own switch for the same thing.
+    const CHROMIUM_KEEP_COVERED_WINDOWS_VISIBLE: &str = "--disable-backgrounding-occluded-windows";
+
     /// Starts `browser` on `profile` with `url` open, as a program of its
     /// own. Nothing is attached to it: no debugging pipe, no automation.
+    ///
+    /// Two things are set, both the browser's own settings for its own
+    /// window: videos may start with sound, and a window that is covered or
+    /// on another desktop still counts as visible. Without the second, a page
+    /// that pauses when it is hidden stops as soon as the window is out of
+    /// sight, and the recording with it.
     pub fn launch(browser: &Browser, profile: &Path, url: &str) -> anyhow::Result<Child> {
         let mut command = Command::new(&browser.program);
         match browser.family {
@@ -395,7 +409,11 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                 std::fs::write(profile.join("user.js"), prefs)
                     .context("could not prepare the browser profile")?;
                 // A separate instance, even while your everyday Firefox is running.
-                command.arg("--no-remote").arg("--profile").arg(profile);
+                command
+                    .arg("--no-remote")
+                    .arg("--profile")
+                    .arg(profile)
+                    .env(FIREFOX_OCCLUSION_ENV, "0");
             }
             Family::Chromium => {
                 let mut profile_arg = std::ffi::OsString::from("--user-data-dir=");
@@ -405,7 +423,8 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                     .arg("--no-first-run")
                     .arg("--no-default-browser-check")
                     .arg("--hide-crash-restore-bubble")
-                    .arg("--autoplay-policy=no-user-gesture-required");
+                    .arg("--autoplay-policy=no-user-gesture-required")
+                    .arg(CHROMIUM_KEEP_COVERED_WINDOWS_VISIBLE);
             }
         }
         command
