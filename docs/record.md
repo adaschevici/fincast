@@ -15,7 +15,7 @@ Downloading with yt-dlp stays exactly as it was (`fincast convert`,
 `fincast login` without `--record`). Recording is never chosen for you: you
 ask for it with `fincast record`, or `fincast convert --backend record`.
 
-> **Status: prototype (0.2.5).** Everything except the part that talks to
+> **Status: prototype (0.2.6).** Everything except the part that talks to
 > macOS's sound system is tested. That part, the small recorder program, was
 > written against Apple's documentation and two open-source programs that do
 > the same thing, and checked for syntax and types, but it has **not been run
@@ -42,6 +42,10 @@ What fincast does and does not do while recording:
   still counts as visible (see [Out of sight](#out-of-sight)).
 - It does **not** read or copy cookies. No cookie file exists for yt-dlp to
   use; with `--title`, fincast itself sends nothing to the site at all.
+- With `--tracks` in Firefox it reads one file of that profile: Firefox's own
+  note of the tab that is open, for the address and title of the song that
+  is playing (see [A mix: one file per song](#a-mix-one-file-per-song)).
+  Nothing else in the profile is read, and no other profile ever is.
 - It records with a macOS facility for exactly this (a "process tap"), which
   hands over a copy of one program's sound. The page cannot see that.
 
@@ -120,6 +124,59 @@ background or on another desktop, and it is silent unless you pass `--listen`.
 Keep working in your own browser; only the sound of fincast's browser is
 recorded, not other programs, not notifications, not the microphone.
 
+### A mix: one file per song
+
+A playlist with a public address is recorded video by video without any
+option: fincast reads its list and plays one video after the other. A mix
+that YouTube puts together for your account is different. It has no public
+list, it does not end, and fincast does not look into the page. For that:
+
+```
+fincast record "https://www.youtube.com/watch?v=VIDEO&list=RDVIDEO" --tracks --max-minutes 90 --collection "Morning mix"
+```
+
+The link is opened exactly as you give it, the page plays on by itself, and
+fincast records until `--max-minutes` have passed (give it; the default is
+four hours), the page has been silent for `--silence` seconds, or you close
+the window. Then it cuts the recording into songs and makes one MP3 of each,
+numbered in the order they played.
+
+How it knows where a song ends depends on the browser:
+
+- **Firefox: with titles.** Firefox keeps a note of the open tab in the
+  profile (`sessionstore-backups/recovery.jsonlz4`), with the address and
+  title of the page. fincast reads that file in the profile it made for the
+  recording, and nothing else there. Each time the address changes, a new
+  song has begun; the cut is made at the silence between the two songs, and
+  the file gets the page's title (`003 - Some Band - A Song.mp3`). Firefox
+  writes that note up to about 18 seconds late, which is why the silence
+  decides the exact place. If two songs follow each other without any
+  pause, the cut is an estimate and fincast says so.
+- **Other browsers: numbered.** Nothing tells fincast what is playing, so it
+  cuts at every silence of `--track-gap` seconds or more (default 1) and
+  names the files `Morning mix (track 01)` and so on, after `--title` or
+  "YouTube mix". A song with a longer pause of its own is cut there too;
+  raise `--track-gap` if that happens, lower it if two songs stay together.
+
+What to know:
+
+- The song that is playing when `--max-minutes` is reached is cut off, so it
+  is left out. With Firefox, fincast then waits about 20 seconds before it
+  closes the browser, so that a song that began just before the limit is
+  recognised as such.
+- A song that is already in the folder, from an earlier recording or a
+  download of the same video, is not added a second time (Firefox only; it
+  is recognised by the video's id).
+- Advertisements are sound like any other: without YouTube Premium they end
+  up at the start of the song that follows them.
+- Pieces shorter than five seconds are dropped.
+- While it cuts, the recording exists twice in the scratch folder: about
+  20 MB per minute for a short time.
+- This is new in 0.2.6 and has only been tried with a stand-in page, with
+  Firefox 162. How long the pause between two YouTube songs really is, and
+  whether the titles arrive as expected on your Mac, is for you to see.
+  `fincast -v record ...` prints where each song was found.
+
 ### Out of sight
 
 Some players pause, or go silent, when their page is no longer visible.
@@ -167,6 +224,8 @@ about a minute of conversion.
 | `--max-minutes MIN` | Stop after this long at the latest (default 240). |
 | `--listen` | Leave the video audible while it is recorded. |
 | `--browser NAME\|PATH` | The browser to play in, as for `fincast login`. |
+| `--tracks` | The page plays one song after another: record until it stops and make one file per song. See [A mix: one file per song](#a-mix-one-file-per-song). |
+| `--track-gap SECONDS` | With `--tracks` in a browser other than Firefox: a silence this long separates two songs (default 1). |
 | `--keep-profile` | Play in a profile that fincast keeps on disk, signed in once with `fincast login SITE --record`, instead of a new one per run. See [Signing in](#signing-in). |
 
 `--profile`, `--split`, `--normalize`, `--force` and `--from-file` work as for
@@ -204,8 +263,8 @@ fincast record URL --keep-profile
 ```
 
 `fincast login SITE --record` opens the site's login page in a profile that
-fincast keeps; log in, press Enter in the terminal. Nothing is read from that
-profile and no cookie file is written. `--keep-profile` then plays videos
+fincast keeps; log in, press Enter in the terminal. No cookies are read from
+that profile and no cookie file is written. `--keep-profile` then plays videos
 there, signed in, until `fincast logout --recording` (or `fincast logout`)
 deletes it.
 
@@ -217,6 +276,7 @@ Everything is under fincast's configuration folder
 | Path | What | Removed by |
 |---|---|---|
 | `recording/session-profile-…/` | The browser profile of the run in progress. | fincast, when the run ends. |
+| the scratch folder, `tracks-…/` | With `--tracks`: the songs of a recording, as WAV files, until each has become an MP3. | fincast, when the run ends. |
 | `recording/profiles/<browser>/` | Only with `--keep-profile` or `login --record`: the kept profile, including the logins made there. | `fincast logout --recording`, or `fincast logout` |
 | `recording/fincast-audiotap` | The recorder program, unpacked from fincast itself. | Deleting it; it is unpacked again when needed. |
 
@@ -235,12 +295,10 @@ exists.
   length it stops there. With `--title`, or on a sign-in page, it does not
   know the length: switch the player's "autoplay next" off, or close the
   window when the video ends.
-- **A mix that YouTube makes for you is one recording.** A real playlist is
-  recorded video by video, because fincast can read its list from the public
-  page. A mix that YouTube puts together for your account has no public
-  list, and fincast does not look into the page, so it cannot tell where one
-  song ends: everything played lands in one file, until silence,
-  `--max-minutes`, or the window is closed.
+- **A mix that YouTube makes for you is one recording** unless you pass
+  `--tracks`: see [A mix: one file per song](#a-mix-one-file-per-song).
+  Without `--tracks`, a link to a video inside a list is taken as that one
+  video.
 - **Silence ends a recording.** A video with more than `--silence` seconds of
   complete silence in the middle is cut there. fincast warns when a recording
   is much shorter than the video's known length.
@@ -280,6 +338,11 @@ None of this could be run where fincast is developed (no macOS there):
 6. Whether a LinkedIn replay starts by itself or needs the one click.
 7. That closing the window, and the 30 seconds of silence, end the recording
    where expected.
+8. That a LinkedIn video keeps playing while the recording window is covered
+   or on another desktop (0.2.5), in Firefox and in Chrome.
+9. `--tracks` on a real YouTube mix (0.2.6): that Firefox notes each song,
+   that the pause between two songs is found, and what `--track-gap` suits
+   other browsers.
 
 `docs/testing.md` has the commands, in order.
 

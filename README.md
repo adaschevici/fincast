@@ -216,8 +216,10 @@ records what that browser sends to the speakers. You sign in inside that
 window when the page asks. No cookies are copied and nothing is attached to
 the browser, so to the site it is someone watching the video. It takes as long as
 the video is, and it needs macOS 14.2 or later. The download path stays as it
-is; recording is only used when you ask for it. Everything else, including
-what it cannot do and what is still untested, is in
+is; recording is only used when you ask for it. A page that plays one song
+after another, such as a mix YouTube makes for your account, becomes one MP3
+per song with `--tracks` (with the songs' titles when Firefox plays it).
+Everything else, including what it cannot do and what is still untested, is in
 [docs/record.md](docs/record.md).
 
 ## GitHub Action
