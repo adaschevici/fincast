@@ -11,7 +11,7 @@ authors.workspace = true
 default = ["podcast"]
 # Apple Podcasts: show id to public RSS feed URL through the iTunes Lookup API.
 podcast = ["dep:reqwest", "dep:serde"]
-# Placeholders for roadmap phases 5 and 6.
+# Placeholders for the native YouTube and LinkedIn resolvers.
 youtube = []
 linkedin = []
 

@@ -68,7 +68,7 @@ binary today.
 
 | Component | License | Where it matters |
 |---|---|---|
-| `symphonia` (decoder) | MPL-2.0 | Used **only in tests** today (dev-dependency) to verify output audio. Roadmap phase 4 wants it in the binary. MPL-2.0 is file-level copyleft and compatible with shipping an MIT/Apache binary as long as symphonia's own source stays available, but it must be an explicit decision and an entry in `deny.toml`. |
+| `symphonia` (decoder) | MPL-2.0 | Used **only in tests** today (dev-dependency) to verify output audio. A later native audio step would put it in the binary. MPL-2.0 is file-level copyleft and compatible with shipping an MIT/Apache binary as long as symphonia's own source stays available, but it must be an explicit decision and an entry in `deny.toml`. |
 | `mp3lame-encoder` / LAME | LGPL-2.1 | Candidate native encoder in phase 4. Statically linking LGPL code into fincast's binaries would impose LGPL relinking obligations. Do not adopt without a decision. |
 | `shine` / `shine-rs` | LGPL-2.0 | Candidate pure-Rust/WASM encoder for the browser extension (phase 7). Same concern, and a WASM bundle is always "statically linked". |
 | `directories` crate | MIT OR Apache-2.0, but depends on `option-ext` (MPL-2.0) | Dropped: the config path is resolved by hand instead. |
