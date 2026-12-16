@@ -812,6 +812,64 @@ fn missing_ytdlp_is_exit_code_1_with_install_advice() {
 }
 
 #[test]
+fn several_links_are_looked_up_at_the_same_time_and_stay_in_order() {
+    let sandbox = Sandbox::new();
+    let links: Vec<String> = (1..=4)
+        .map(|number| format!("https://feeds.example.org/show-{number}.xml"))
+        .collect();
+    // What the stand-in yt-dlp logged: a line per start, "done URL" per end.
+    let starts_before_the_first_end = |lookups: Option<&str>| {
+        let _ = std::fs::remove_file(sandbox.log());
+        let mut command = sandbox.command("rss-feed.json");
+        if let Some(lookups) = lookups {
+            command.env("FINCAST_LOOKUPS", lookups);
+        }
+        let output = command
+            .env("FAKE_YTDLP_RESOLVE_SECONDS", "1")
+            .arg("plan")
+            .args(&links)
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        assert_eq!(
+            text(&output.stdout).matches("Fincast Fixture Show").count(),
+            4
+        );
+        let log = std::fs::read_to_string(sandbox.log()).unwrap();
+        assert_eq!(log.matches("done ").count(), 4, "{log}");
+        log.lines()
+            .take_while(|line| !line.starts_with("done "))
+            .count()
+    };
+    assert_eq!(starts_before_the_first_end(None), 4, "all four at once");
+    assert_eq!(starts_before_the_first_end(Some("2")), 2);
+    assert_eq!(
+        starts_before_the_first_end(Some("1")),
+        1,
+        "one after another"
+    );
+
+    // Whatever finishes first, the results come in the order of the links.
+    let output = sandbox
+        .command("rss-feed.json")
+        .env("FAKE_YTDLP_ERROR", "Unable to download webpage")
+        .arg("plan")
+        .args(&links)
+        .output()
+        .unwrap();
+    let stderr = text(&output.stderr);
+    let places: Vec<usize> = links
+        .iter()
+        .map(|link| {
+            stderr
+                .find(&format!("error: {link}"))
+                .unwrap_or_else(|| panic!("{stderr}"))
+        })
+        .collect();
+    assert!(places.is_sorted(), "{stderr}");
+}
+
+#[test]
 fn a_missing_tool_stops_the_run_at_the_first_link() {
     let sandbox = Sandbox::new();
     let other = "https://feeds.example.org/other.xml";

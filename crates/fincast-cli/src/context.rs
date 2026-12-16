@@ -1,6 +1,7 @@
 //! Shared setup for commands: tool locations, cookies, the backend router and
 //! URL resolution.
 
+use std::cell::Cell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -15,6 +16,7 @@ use fincast_core::{
 };
 use fincast_sources::apple::{ITUNES_BASE_URL, ItunesClient};
 use fincast_ytdlp::YtDlp;
+use futures_util::stream::{self, Stream, StreamExt};
 use tempfile::{NamedTempFile, TempDir};
 
 use crate::args::SelectArgs;
@@ -186,6 +188,20 @@ impl Cookies {
     }
 }
 
+/// How many links are looked up at the same time when nothing else is said.
+const LOOKUPS_AT_ONCE: usize = 8;
+
+/// Changes how many links are looked up at the same time (1 to 32).
+const LOOKUPS_VARIABLE: &str = "FINCAST_LOOKUPS";
+
+/// How many links are looked up at the same time.
+fn lookups_at_once() -> usize {
+    std::env::var(LOOKUPS_VARIABLE)
+        .ok()
+        .and_then(|text| text.trim().parse::<usize>().ok())
+        .map_or(LOOKUPS_AT_ONCE, |number| number.clamp(1, 32))
+}
+
 /// Everything a resolving command needs.
 pub struct Session {
     pub router: Router,
@@ -301,6 +317,29 @@ impl Session {
             _cookies: cookies,
             recorder,
         })
+    }
+
+    /// Looks up many links, several at the same time, and hands the
+    /// results out in the order of `urls`. `done` is told how many are
+    /// finished, each time one more is.
+    pub fn resolve_all<'a>(
+        &'a self,
+        urls: &'a [String],
+        done: impl Fn(usize) + 'a,
+    ) -> impl Stream<Item = (&'a String, Result<Plan>)> + 'a {
+        let finished = Cell::new(0usize);
+        let report = Rc::new((finished, done));
+        stream::iter(urls)
+            .map(move |url| {
+                let report = Rc::clone(&report);
+                async move {
+                    let result = self.resolve(url).await;
+                    report.0.set(report.0.get() + 1);
+                    (report.1)(report.0.get());
+                    (url, result)
+                }
+            })
+            .buffered(lookups_at_once())
     }
 
     /// The error to end the run with, when `error` means that no other

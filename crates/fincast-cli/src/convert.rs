@@ -11,6 +11,8 @@ use fincast_core::{
     Unsupported, naming,
 };
 
+use futures_util::StreamExt;
+
 use crate::args::ConvertArgs;
 use crate::config::Config;
 use crate::context::{
@@ -208,13 +210,18 @@ impl Job<'_> {
         // A link, its plan, and the plan's items in the order they are listed.
         let mut listed: Vec<(String, Plan, Vec<usize>)> = Vec::new();
         let (mut already, mut shortened) = (0usize, false);
-        for (number, url) in urls.iter().enumerate() {
+        // Several links are looked up at the same time; the list keeps the
+        // order the links were given in.
+        let total = urls.len();
+        let waiting = |done: usize| {
             self.progress.status(format!(
-                "looking up what there is to pick from: link {} of {}",
-                number + 1,
-                urls.len()
+                "looking up what there is to pick from: {done} of {total} links done"
             ));
-            let mut plan = match self.session.resolve(url).await {
+        };
+        waiting(0);
+        let mut lookups = std::pin::pin!(self.session.resolve_all(urls, waiting));
+        while let Some((url, result)) = lookups.next().await {
+            let mut plan = match result {
                 Ok(plan) => plan,
                 Err(error) => {
                     if let Some(stop) = self.session.stop_for(&error) {

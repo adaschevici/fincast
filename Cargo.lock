@@ -496,6 +496,7 @@ dependencies = [
  "fincast-core",
  "fincast-sources",
  "fincast-ytdlp",
+ "futures-util",
  "id3",
  "indicatif",
  "rusqlite",

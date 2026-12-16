@@ -9,6 +9,8 @@
 #   FAKE_YTDLP_FAIL_MATCH  downloads of URLs containing this text fail
 #   FAKE_YTDLP_ERROR       resolving fails with this message on stderr
 #   FAKE_YTDLP_LOG         every invocation is appended to this file
+#   FAKE_YTDLP_RESOLVE_SECONDS  resolving takes this long; its end is logged
+#                          as "done URL", to see which runs overlapped
 set -eu
 
 if [ -n "${FAKE_YTDLP_LOG:-}" ]; then
@@ -36,6 +38,12 @@ if [ "$mode" = json ]; then
   if [ -n "${FAKE_YTDLP_ERROR:-}" ]; then
     echo "ERROR: $FAKE_YTDLP_ERROR" >&2
     exit 1
+  fi
+  if [ -n "${FAKE_YTDLP_RESOLVE_SECONDS:-}" ]; then
+    sleep "$FAKE_YTDLP_RESOLVE_SECONDS"
+    if [ -n "${FAKE_YTDLP_LOG:-}" ]; then
+      printf 'done %s\n' "$url" >> "$FAKE_YTDLP_LOG"
+    fi
   fi
   cat "$FAKE_YTDLP_JSON"
   exit 0

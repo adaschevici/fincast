@@ -24,6 +24,7 @@ fincast-capture.workspace = true
 fincast-core.workspace = true
 fincast-sources.workspace = true
 fincast-ytdlp.workspace = true
+futures-util.workspace = true
 indicatif.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -2,6 +2,7 @@
 
 use fincast_core::ordering::arrange;
 use fincast_core::{AudioProfile, CollectionKind, Plan};
+use futures_util::StreamExt;
 
 use crate::args::PlanArgs;
 use crate::config::Config;
@@ -16,8 +17,11 @@ pub async fn run(mut args: PlanArgs, config: &Config) -> anyhow::Result<Outcome>
 
     let mut outcome = Outcome::default();
     let mut plans = Vec::new();
-    for url in urls {
-        match session.resolve(&url).await {
+    // Several links are looked up at the same time; the results keep the
+    // order the links were given in.
+    let mut lookups = std::pin::pin!(session.resolve_all(&urls, |_| {}));
+    while let Some((url, result)) = lookups.next().await {
+        match result {
             Ok(mut plan) => {
                 for warning in arrange(&mut plan, &options) {
                     eprintln!("warning: {warning}");
@@ -30,7 +34,7 @@ pub async fn run(mut args: PlanArgs, config: &Config) -> anyhow::Result<Outcome>
                     return Err(stop);
                 }
                 eprintln!("error: {url}: {error}");
-                outcome.fail(url, error);
+                outcome.fail(url.clone(), error);
             }
         }
     }
