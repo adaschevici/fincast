@@ -6,3 +6,4 @@
 cookies*.txt
 *.cookies
 .env
+fincast-out/
