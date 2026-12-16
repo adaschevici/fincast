@@ -183,6 +183,10 @@ pub const TOPICS: &[Topic] = &[
                 "fincast sync",
             ),
             ex(
+                "Copy, then eject the device so that it can be unplugged",
+                "fincast sync --eject",
+            ),
+            ex(
                 "When the device is not found by itself",
                 "fincast sync --to \"/Volumes/SWIM PRO\"",
             ),
@@ -322,7 +326,10 @@ pub fn first_steps() -> String {
             "fincast convert https://podcasts.apple.com/us/podcast/some-show/id1234567890 --limit 3",
         ),
         ex("See what is there, in play order", "fincast list"),
-        ex("Copy it to the headphones", "fincast sync"),
+        ex(
+            "Copy it to the headphones and eject them",
+            "fincast sync --eject",
+        ),
     ];
     let mut text = heading("First steps:");
     text.push('\n');

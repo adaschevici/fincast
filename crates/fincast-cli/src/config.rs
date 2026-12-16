@@ -32,6 +32,9 @@ pub struct Config {
     pub tools: Option<ToolsMode>,
     /// Browser for `fincast login`: a known name or the path of its program.
     pub browser: Option<String>,
+    /// `true`: `fincast sync` ejects the device when it is done, as with
+    /// `--eject`.
+    pub eject: Option<bool>,
     /// Path to yt-dlp.
     pub yt_dlp: Option<PathBuf>,
     /// Path to ffmpeg.
@@ -131,6 +134,9 @@ mod tests {
         let config = Config::parse("tools = \"container\"\n").unwrap();
         assert_eq!(config.tools, Some(ToolsMode::Container));
         assert!(Config::parse("tools = \"cloud\"\n").is_err());
+        assert_eq!(config.eject, None);
+        assert_eq!(Config::parse("eject = true\n").unwrap().eject, Some(true));
+        assert!(Config::parse("eject = \"yes\"\n").is_err());
     }
 
     #[test]

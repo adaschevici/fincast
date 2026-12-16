@@ -117,9 +117,16 @@ pub fn run(args: SyncArgs, config: &Config) -> anyhow::Result<Outcome> {
         Some(path) => path,
         None => find_device()?,
     };
+    let eject = !args.no_eject && (args.eject || config.eject.unwrap_or(false));
     let report = sync(&from, &to, args.dry_run, args.rebuild, &mut |line| {
         println!("{line}")
-    })?;
+    })
+    .map_err(
+        |err| match drive_permission_hint(&err, cfg!(target_os = "macos")) {
+            Some(hint) => anyhow::anyhow!("{err:#}\n{hint}"),
+            None => err,
+        },
+    )?;
 
     let verb = if args.dry_run { "Would copy" } else { "Copied" };
     println!(
@@ -145,14 +152,51 @@ pub fn run(args: SyncArgs, config: &Config) -> anyhow::Result<Outcome> {
              Re-run with --rebuild to replace them."
         );
     }
-    if !args.dry_run && (!report.copied.is_empty() || !report.removed.is_empty()) {
-        println!("Eject the device safely before unplugging it.");
+    let mut not_ejected = 0;
+    if eject && args.dry_run {
+        println!("Would eject {}.", to.display());
+    } else if eject {
+        match device::eject(&to) {
+            Ok(()) => println!("Ejected {}: it can be unplugged now.", to.display()),
+            Err(err) => {
+                not_ejected = 1;
+                eprintln!(
+                    "warning: could not eject {}: {err:#}\n\
+                     If something is still using the drive (a Finder window, a terminal standing \
+                     in one of its folders), close that. Eject the drive yourself before \
+                     unplugging it.",
+                    to.display()
+                );
+            }
+        }
+    } else if !args.dry_run && (!report.copied.is_empty() || !report.removed.is_empty()) {
+        println!(
+            "Eject the device before unplugging it (`fincast sync --eject` does that for you)."
+        );
     }
     Ok(Outcome {
         succeeded: report.copied.len() as u32 + report.already_there,
         failures: Vec::new(),
-        other_failures: report.skipped.len() as u32,
+        other_failures: report.skipped.len() as u32 + not_ejected,
     })
+}
+
+/// What to add to an error when macOS keeps the program fincast runs in off
+/// removable drives: there, reading and writing on the drive fail with
+/// "Operation not permitted" until the user allows it in the settings.
+fn drive_permission_hint(err: &anyhow::Error, macos: bool) -> Option<&'static str> {
+    // EPERM; a write-protected drive or a file of another user fails otherwise.
+    const NOT_PERMITTED: i32 = 1;
+    let refused = err.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|io| io.raw_os_error() == Some(NOT_PERMITTED))
+    });
+    (macos && refused).then_some(
+        "macOS does not let the terminal app you run fincast in use removable drives. Switch on \
+         \"Removable Volumes\" for it under System Settings > Privacy & Security > Files and \
+         Folders, then run the command again.",
+    )
 }
 
 /// The mounted device, when exactly one is found.
@@ -908,6 +952,25 @@ pub fn sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_drive_on_macos_gets_an_explanation() {
+        let refused = |code: i32| -> anyhow::Error {
+            let result: Result<(), io::Error> = Err(io::Error::from_raw_os_error(code));
+            result
+                .with_context(|| "could not write /Volumes/SWIM PRO/.fincast-sync.json")
+                .unwrap_err()
+        };
+        // "Operation not permitted" on macOS: the privacy setting.
+        let hint = drive_permission_hint(&refused(1), true).unwrap();
+        assert!(hint.contains("Removable Volumes"), "{hint}");
+        // The same number elsewhere, and other refusals on macOS, mean
+        // something else: a write-protected drive (30), a full one (28).
+        assert!(drive_permission_hint(&refused(1), false).is_none());
+        assert!(drive_permission_hint(&refused(30), true).is_none());
+        assert!(drive_permission_hint(&refused(28), true).is_none());
+        assert!(drive_permission_hint(&anyhow::anyhow!("no device found"), true).is_none());
+    }
 
     #[test]
     fn only_plain_names_are_joined_onto_a_path() {

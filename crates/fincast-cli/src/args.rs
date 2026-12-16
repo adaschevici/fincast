@@ -402,6 +402,16 @@ pub struct SyncArgs {
     /// again, also replacing same-named files it did not copy itself.
     #[arg(long)]
     pub rebuild: bool,
+
+    /// Eject the device when the sync is done, so that it can be unplugged
+    /// (macOS and Linux). `eject = true` in the config file does the same
+    /// for every sync.
+    #[arg(long, overrides_with = "no_eject")]
+    pub eject: bool,
+
+    /// Do not eject the device, whatever the config file says.
+    #[arg(long)]
+    pub no_eject: bool,
 }
 
 #[derive(Debug, Args)]

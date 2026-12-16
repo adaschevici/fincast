@@ -927,6 +927,79 @@ fn convert_then_sync_puts_files_on_the_device_in_order() {
     );
 }
 
+/// `sync --eject` with a stand-in for the system's eject program.
+#[test]
+fn sync_ejects_the_device_when_asked() {
+    let sandbox = Sandbox::new();
+    let folder = sandbox.out().join("01 Talks");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("001 - One.mp3"), b"not really audio").unwrap();
+    let device = sandbox.dir.path().join("SWIM PRO");
+    std::fs::create_dir(&device).unwrap();
+    let log = sandbox.dir.path().join("eject.log");
+    let eject = sandbox.dir.path().join("eject.sh");
+    std::fs::write(
+        &eject,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\n", log.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&eject, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ejected = || std::fs::read_to_string(&log).unwrap_or_default();
+    let sync = |config: &str, program: &Path, extra: &[&str]| {
+        let file = sandbox.dir.path().join("config.toml");
+        std::fs::write(&file, config).unwrap();
+        sandbox
+            .command("rss-feed.json")
+            .env("FINCAST_CONFIG", &file)
+            .env("FINCAST_EJECT", program)
+            .args(["sync", "--from"])
+            .arg(sandbox.out())
+            .arg("--to")
+            .arg(&device)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    // Not asked for: the reminder, and how to have it done.
+    let output = sync("", &eject, &[]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("Copied 1 file(s)"), "{stdout}");
+    assert!(stdout.contains("fincast sync --eject"), "{stdout}");
+    assert_eq!(ejected(), "");
+
+    // A dry run only says so.
+    let output = sync("", &eject, &["--eject", "--dry-run"]);
+    assert_exit(&output, 0);
+    assert!(text(&output.stdout).contains("Would eject"));
+    assert_eq!(ejected(), "");
+
+    // Asked for: after the copying, with the mount point, also when there
+    // was nothing left to copy.
+    let output = sync("", &eject, &["--eject"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("it can be unplugged now"), "{stdout}");
+    assert!(!stdout.contains("Eject the device before"), "{stdout}");
+    assert_eq!(ejected(), format!("{}\n", device.display()));
+
+    // From the config file, and switched off for one run.
+    assert_exit(&sync("eject = true\n", &eject, &[]), 0);
+    assert_eq!(ejected().lines().count(), 2);
+    let output = sync("eject = true\n", &eject, &["--no-eject"]);
+    assert_exit(&output, 0);
+    assert_eq!(ejected().lines().count(), 2);
+
+    // An eject that fails does not undo the sync, but it is not a success.
+    let output = sync("", Path::new("false"), &["--eject"]);
+    assert_exit(&output, 2);
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("could not eject"), "{stderr}");
+    assert!(stderr.contains("Eject the drive yourself"), "{stderr}");
+    assert!(device.join("01 Talks/001 - One.mp3").is_file());
+}
+
 #[test]
 fn sync_without_a_device_fails_clearly() {
     let sandbox = Sandbox::new();
