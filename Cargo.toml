@@ -22,6 +22,8 @@ command-fds = "0.3"
 clap = { version = "4.6", features = ["derive", "env"] }
 # unstable-dynamic: completions the shell asks fincast for (`COMPLETE=fish fincast | source`).
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
+# The checklist of `convert --pick`: keys and drawing in the terminal.
+crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
 deunicode = "1.6"
 id3 = { version = "1.17", default-features = false }
 indicatif = "0.18"
@@ -34,6 +36,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
 toml = "1"
+unicode-width = "0.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "std"] }
 url = "2.5"

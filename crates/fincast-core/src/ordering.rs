@@ -108,6 +108,7 @@ mod tests {
                     author: None,
                     published: *published,
                     duration_secs: None,
+                    description: None,
                     media_url: format!("https://example.org/{id}"),
                     page_url: None,
                     drm: DrmStatus::Unknown,

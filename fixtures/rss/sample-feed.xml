@@ -9,6 +9,7 @@
     <item>
       <title>Episode 3: Über Wasser – "Finale"?</title>
       <guid isPermaLink="false">fixture-ep-3</guid>
+      <description><![CDATA[<p>The last lap: what the water taught us &amp; what comes next.</p><p>With <a href="https://example.org/guests">two guests</a>.</p><ul><li>Breathing</li><li>Turns</li></ul>]]></description>
       <pubDate>Wed, 03 Jan 2024 06:00:00 +0000</pubDate>
       <itunes:duration>3</itunes:duration>
       <enclosure url="{{BASE}}/audio/tone-3s.m4a" length="20000" type="audio/x-m4a"/>
@@ -16,6 +17,7 @@
     <item>
       <title>Episode 2: Already small</title>
       <guid isPermaLink="false">fixture-ep-2</guid>
+      <description>A short one about small files.</description>
       <pubDate>Tue, 02 Jan 2024 06:00:00 +0000</pubDate>
       <itunes:duration>3</itunes:duration>
       <enclosure url="{{BASE}}/audio/speech-64k-mono-3s.mp3" length="25000" type="audio/mpeg"/>

@@ -104,6 +104,9 @@ pub struct Item {
     /// Duration in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_secs: Option<f64>,
+    /// What the episode is about, as plain text (from the feed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Source media URL or backend handle to pass to the acquirer.
     pub media_url: String,
     /// Human-facing page for the item; written to the comment tag.

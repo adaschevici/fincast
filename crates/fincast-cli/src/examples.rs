@@ -102,6 +102,10 @@ pub const TOPICS: &[Topic] = &[
                 "fincast convert --followed --since 7d",
             ),
             ex(
+                "Choose the episodes yourself, from a list with their descriptions",
+                "fincast convert --followed --since 7d --pick",
+            ),
+            ex(
                 "A YouTube playlist, into a folder with the name you want",
                 "fincast convert \"https://www.youtube.com/playlist?list=PLAYLIST\" --collection \"Evening talks\"",
             ),

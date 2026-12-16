@@ -17,6 +17,7 @@ pub mod profile;
 pub mod router;
 pub mod source;
 pub mod tagging;
+pub mod text;
 
 pub use date::Date;
 pub use error::{Error, Result, Unsupported};

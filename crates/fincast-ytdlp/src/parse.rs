@@ -193,6 +193,11 @@ fn item_from(info: &Info, source: &Source, collection_author: Option<&str>) -> O
         author,
         published: info.published(),
         duration_secs: info.duration,
+        description: info
+            .description
+            .as_deref()
+            .map(fincast_core::text::plain_text)
+            .filter(|text| !text.is_empty()),
         media_url,
         page_url,
         drm: info.drm(),

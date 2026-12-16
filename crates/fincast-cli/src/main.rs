@@ -14,6 +14,7 @@ mod examples;
 mod library;
 mod login;
 mod outcome;
+mod pick;
 mod plan;
 mod progress;
 mod record;

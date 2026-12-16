@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use fincast_core::ordering::arrange;
+use fincast_core::ordering::{ArrangeOptions, Order, arrange};
 use fincast_core::pipeline::{DeviceNamer, Id3v23Tagger};
 use fincast_core::{
     AudioProfile, BackendKind, Collection, CollectionKind, DrmStatus, Error, Item, Manifest,
@@ -17,9 +17,14 @@ use crate::context::{
     COOKIES_PREFIX, Session, arrange_options, collect_urls, now_unix, take_followed,
 };
 use crate::outcome::Outcome;
+use crate::pick;
 use crate::progress::Progress;
 use crate::record::{RecordSetup, TRACKS_PREFIX, Tracks};
 use crate::sink::{DirSink, open_folder, save_manifest};
+
+/// How many episodes of a podcast `--pick` lists when neither `--limit` nor
+/// `--since` says: the latest ones.
+const PICK_LATEST: usize = 10;
 
 /// Settings that apply to every URL of one run.
 struct Job<'a> {
@@ -50,6 +55,9 @@ pub async fn run(mut args: ConvertArgs, config: &Config) -> anyhow::Result<Outco
         anyhow::bail!(
             "--normalize re-encodes the audio, which the source profile avoids; pick --profile speech or music"
         );
+    }
+    if args.pick {
+        pick::ready()?;
     }
     let output = args.output.clone().unwrap_or_else(|| config.output_dir());
     let progress = Progress::new();
@@ -93,40 +101,61 @@ pub async fn run(mut args: ConvertArgs, config: &Config) -> anyhow::Result<Outco
 
     let mut outcome = Outcome::default();
     let (mut converted, mut already) = (0u32, 0u32);
-    for url in &urls {
-        progress.status(format!("resolving {url}"));
-        let mut plan = match session.resolve(url).await {
-            Ok(plan) => plan,
-            Err(error) => {
-                progress.line(format!("FAILED  {url}: {error}"));
-                outcome.fail(url.clone(), error);
-                continue;
-            }
-        };
-        for warning in arrange(&mut plan, &options) {
-            progress.line(format!("warning: {warning}"));
+    let mut tally = |result: Result<(u32, u32)>, url: &str, outcome: &mut Outcome| match result {
+        Ok((new, skipped)) => {
+            converted += new;
+            already += skipped;
         }
-        let result = match session.track_recorder() {
-            // The page is recorded as it plays on; every song is converted
-            // when it is over.
-            Some(recorder) => {
-                progress.line(format!("{url}: recording song after song"));
-                match recorder.start_tracks(&plan, url) {
-                    Ok(tracks) => job.convert_tracks(tracks, url, &mut outcome).await,
-                    Err(error) => Err(error),
-                }
-            }
-            None => job.convert_plan(plan, &mut outcome).await,
-        };
-        match result {
-            Ok((new, skipped)) => {
-                converted += new;
-                already += skipped;
-            }
+        Err(error) => {
+            progress.line(format!("FAILED  {url}: {error}"));
+            outcome.fail(url.to_owned(), error);
+        }
+    };
+    if args.pick {
+        // Everything is looked up first, so that the list holds every show.
+        let picked = match job.pick(&urls, &options, &mut outcome).await {
+            Ok(picked) => picked,
             Err(error) => {
-                progress.line(format!("FAILED  {url}: {error}"));
-                outcome.fail(url.clone(), error);
+                progress.finish();
+                return Err(error);
             }
+        };
+        let Some(picked) = picked else {
+            progress.finish();
+            println!("Nothing picked, nothing downloaded.");
+            return Ok(outcome);
+        };
+        for (url, plan) in picked {
+            let result = job.convert_plan(plan, &mut outcome).await;
+            tally(result, &url, &mut outcome);
+        }
+    } else {
+        for url in &urls {
+            progress.status(format!("resolving {url}"));
+            let mut plan = match session.resolve(url).await {
+                Ok(plan) => plan,
+                Err(error) => {
+                    progress.line(format!("FAILED  {url}: {error}"));
+                    outcome.fail(url.clone(), error);
+                    continue;
+                }
+            };
+            for warning in arrange(&mut plan, &options) {
+                progress.line(format!("warning: {warning}"));
+            }
+            let result = match session.track_recorder() {
+                // The page is recorded as it plays on; every song is converted
+                // when it is over.
+                Some(recorder) => {
+                    progress.line(format!("{url}: recording song after song"));
+                    match recorder.start_tracks(&plan, url) {
+                        Ok(tracks) => job.convert_tracks(tracks, url, &mut outcome).await,
+                        Err(error) => Err(error),
+                    }
+                }
+                None => job.convert_plan(plan, &mut outcome).await,
+            };
+            tally(result, url, &mut outcome);
         }
     }
     progress.finish();
@@ -155,6 +184,123 @@ struct Folder {
 }
 
 impl Job<'_> {
+    /// `--pick`: looks up every link, lists what is not in the output folder
+    /// yet and lets the user choose. Returns the plans cut down to what was
+    /// chosen, or `None` when the user left the list without choosing.
+    async fn pick(
+        &self,
+        urls: &[String],
+        options: &ArrangeOptions,
+        outcome: &mut Outcome,
+    ) -> anyhow::Result<Option<Vec<(String, Plan)>>> {
+        // A link, its plan, and the plan's items in the order they are listed.
+        let mut listed: Vec<(String, Plan, Vec<usize>)> = Vec::new();
+        let (mut already, mut shortened) = (0usize, false);
+        for (number, url) in urls.iter().enumerate() {
+            self.progress.status(format!(
+                "looking up what there is to pick from: link {} of {}",
+                number + 1,
+                urls.len()
+            ));
+            let mut plan = match self.session.resolve(url).await {
+                Ok(plan) => plan,
+                Err(error) => {
+                    self.progress.line(format!("FAILED  {url}: {error}"));
+                    outcome.fail(url.clone(), error);
+                    continue;
+                }
+            };
+            let is_feed = plan.collection.kind == CollectionKind::Feed;
+            let mut options = *options;
+            if is_feed && options.limit.is_none() && options.since.is_none() {
+                options.limit = Some(PICK_LATEST);
+                shortened |= plan.items.len() > PICK_LATEST;
+            }
+            for warning in arrange(&mut plan, &options) {
+                self.progress.line(format!("warning: {warning}"));
+            }
+            if !self.force {
+                let folder = self.open(plan.collection.clone())?;
+                let before = plan.items.len();
+                plan.items
+                    .retain(|item| !folder.manifest.contains(&item.id));
+                already += before - plan.items.len();
+            }
+            if plan.items.is_empty() {
+                continue;
+            }
+            // A podcast is listed with its latest episode on top, whatever
+            // order the files get.
+            let mut order: Vec<usize> = (0..plan.items.len()).collect();
+            if is_feed && options.order != Some(Order::Newest) {
+                order.reverse();
+            }
+            listed.push((url.clone(), plan, order));
+        }
+        if shortened {
+            self.progress.line(format!(
+                "Listing the {PICK_LATEST} latest episodes of each podcast; --limit or --since list more or fewer."
+            ));
+        }
+        match already {
+            0 => {}
+            1 => self
+                .progress
+                .line("1 episode is in the output folder already and is not listed.".to_owned()),
+            _ => self.progress.line(format!(
+                "{already} episodes are in the output folder already and are not listed."
+            )),
+        }
+        if listed.is_empty() {
+            self.progress
+                .line("There is nothing new to pick from.".to_owned());
+            return Ok(Some(Vec::new()));
+        }
+
+        let groups = listed
+            .iter()
+            .map(|(_, plan, order)| pick::Group {
+                title: plan.collection.title.clone(),
+                episodes: order
+                    .iter()
+                    .map(|&position| {
+                        let item = &plan.items[position];
+                        pick::Episode {
+                            title: item.title.clone(),
+                            date: item.published_date().map(|date| date.to_string()),
+                            seconds: item.duration_secs,
+                            description: item.description.clone(),
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        let Some(picked) = self.progress.pause(|| pick::choose(groups))? else {
+            return Ok(None);
+        };
+
+        let total: usize = listed.iter().map(|(_, plan, _)| plan.items.len()).sum();
+        let mut plans = Vec::new();
+        for ((url, mut plan, order), picked) in listed.into_iter().zip(picked) {
+            let mut keep = vec![false; plan.items.len()];
+            for (position, on) in order.into_iter().zip(picked) {
+                keep[position] = on;
+            }
+            let mut keep = keep.into_iter();
+            plan.items.retain(|_| keep.next().unwrap_or(false));
+            if !plan.items.is_empty() {
+                plans.push((url, plan));
+            }
+        }
+        let chosen: usize = plans.iter().map(|(_, plan)| plan.items.len()).sum();
+        if chosen == 0 {
+            return Ok(None);
+        }
+        self.progress
+            .line(format!("Picked {chosen} of the {total} listed."));
+        Ok(Some(plans))
+    }
+
     /// Opens the folder `collection` goes to, creating it when it is new.
     fn open(&self, mut collection: Collection) -> Result<Folder> {
         if let Some(name) = self.collection {

@@ -247,6 +247,7 @@ mod tests {
             author: None,
             published: None,
             duration_secs: None,
+            description: None,
             media_url: "https://example.org/i".into(),
             page_url: None,
             drm: DrmStatus::Unknown,

@@ -131,6 +131,7 @@ mod tests {
                 author: None,
                 published: Some(1_704_088_800),
                 duration_secs: Some(1805.0),
+                description: None,
                 media_url: "https://example.org/a.mp3".into(),
                 page_url: None,
                 drm: DrmStatus::Unknown,

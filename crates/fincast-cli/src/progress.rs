@@ -41,6 +41,15 @@ impl Progress {
         }
     }
 
+    /// Runs `work` with the spinner out of the way, for work that needs the
+    /// terminal to itself.
+    pub fn pause<T>(&self, work: impl FnOnce() -> T) -> T {
+        match &self.spinner {
+            Some(spinner) => spinner.suspend(work),
+            None => work(),
+        }
+    }
+
     /// Removes the spinner.
     pub fn finish(&self) {
         if let Some(spinner) = &self.spinner {

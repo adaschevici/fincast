@@ -403,6 +403,12 @@ pub struct ConvertArgs {
     #[arg(long)]
     pub force: bool,
 
+    /// Choose the episodes in a list before anything is downloaded: grouped
+    /// by show, with the description of the one the cursor is on. A podcast
+    /// lists its 10 latest episodes unless --limit or --since say otherwise.
+    #[arg(long, conflicts_with = "tracks")]
+    pub pick: bool,
+
     #[command(flatten)]
     pub record: RecordArgs,
 }

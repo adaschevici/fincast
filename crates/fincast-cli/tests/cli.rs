@@ -1050,6 +1050,190 @@ fn the_shows_followed_in_apple_podcasts_are_listed_and_converted() {
 
 /// `sync --eject` with a stand-in for the system's eject program.
 #[test]
+fn only_the_picked_episodes_are_downloaded() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    let pick = |choice: Option<&str>, extra: &[&str]| {
+        let mut command = sandbox.command("rss-feed.json");
+        if let Some(choice) = choice {
+            command.env("FINCAST_PICK", choice);
+        }
+        command
+            .args(["convert", "--pick", FEED_URL, "-o"])
+            .arg(sandbox.out())
+            .args(extra)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    // No terminal and no picks given: said at once, before anything is looked up.
+    let output = pick(None, &[]);
+    assert_exit(&output, 1);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("--pick shows its list in a terminal, and this is not one"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("FINCAST_PICK"), "{stderr}");
+    assert!(!sandbox.log().exists(), "nothing was asked of yt-dlp");
+
+    // The list has the latest episode on top: number 2 is episode 2.
+    let output = pick(Some("2"), &[]);
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("Picked 1 of the 3 listed."), "{stderr}");
+    let folder = sandbox.out().join("01 Fincast Fixture Show");
+    assert_eq!(
+        files_in(&folder),
+        [".fincast.json", "001 - Episode 2 Already small.mp3"]
+    );
+    assert_eq!(sandbox.downloads(), 1, "only the picked episode is fetched");
+
+    // What is in the folder is not offered again.
+    let output = pick(Some("all"), &[]);
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("1 episode is in the output folder already and is not listed."),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Picked 2 of the 2 listed."), "{stderr}");
+    assert_eq!(files_in(&folder).len(), 4);
+    assert_eq!(sandbox.downloads(), 3);
+
+    let output = pick(Some("all"), &[]);
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stderr).contains("There is nothing new to pick from."),
+        "{}",
+        text(&output.stderr)
+    );
+
+    // Leaving without a pick downloads nothing.
+    let output = pick(Some("none"), &["--force"]);
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stdout).contains("Nothing picked, nothing downloaded."),
+        "{}",
+        text(&output.stdout)
+    );
+    assert_eq!(sandbox.downloads(), 3);
+
+    // A number the list does not have is an error, not a guess.
+    let output = pick(Some("7"), &["--force"]);
+    assert_exit(&output, 1);
+    assert!(
+        text(&output.stderr).contains("`7` is not a number from 1 to 3"),
+        "{}",
+        text(&output.stderr)
+    );
+
+    // Songs of a recording are not known before they play.
+    let output = pick(Some("all"), &["--tracks"]);
+    assert_exit(&output, 2);
+}
+
+#[test]
+fn a_podcast_lists_its_ten_latest_episodes_unless_told_otherwise() {
+    let sandbox = Sandbox::new();
+    // The fixture feed, grown to twelve episodes.
+    let mut feed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("ytdlp/rss-feed.json")).unwrap())
+            .unwrap();
+    let first = feed["entries"][0].clone();
+    let entries: Vec<serde_json::Value> = (1..=12)
+        .rev()
+        .map(|number| {
+            let mut entry = first.clone();
+            let url = entry["url"].as_str().unwrap();
+            entry["url"] = url
+                .replace("fixture-ep-3", &format!("grown-ep-{number}"))
+                .into();
+            entry["title"] = format!("Grown episode {number}").into();
+            entry["timestamp"] = (1_704_000_000 + number * 86_400).into();
+            entry
+        })
+        .collect();
+    feed["entries"] = entries.into();
+    let grown = sandbox.dir.path().join("grown-feed.json");
+    std::fs::write(&grown, serde_json::to_string(&feed).unwrap()).unwrap();
+    // A number the list does not have tells how long the list is.
+    let pick = |choice: &str, extra: &[&str]| {
+        let output = sandbox
+            .command(grown.to_str().unwrap())
+            .env("FINCAST_PICK", choice)
+            .args(["convert", "--pick", FEED_URL, "-o"])
+            .arg(sandbox.out())
+            .args(extra)
+            .output()
+            .unwrap();
+        text(&output.stderr)
+    };
+
+    let stderr = pick("99", &[]);
+    assert!(
+        stderr.contains("Listing the 10 latest episodes of each podcast"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("not a number from 1 to 10"), "{stderr}");
+
+    let stderr = pick("99", &["--limit", "12"]);
+    assert!(!stderr.contains("Listing the 10 latest"), "{stderr}");
+    assert!(stderr.contains("not a number from 1 to 12"), "{stderr}");
+
+    let stderr = pick("99", &["--since", "2024-01-08"]);
+    assert!(!stderr.contains("Listing the 10 latest"), "{stderr}");
+    assert!(stderr.contains("not a number from 1 to 5"), "{stderr}");
+}
+
+#[test]
+fn a_playlist_is_picked_from_in_its_own_order() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .command("youtube-playlist.json")
+        .env("FINCAST_PICK", "1,3")
+        .args(["convert", "--pick", PLAYLIST_URL, "-o"])
+        .arg(sandbox.out())
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert_eq!(
+        files_in(&sandbox.out().join("01 Swim Set Long & Steady")),
+        [
+            ".fincast.json",
+            "001 - Opening Theme (Live).mp3",
+            "002 - Closing Track.mp3",
+        ]
+    );
+}
+
+#[test]
+fn episodes_carry_their_description_as_plain_text() {
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .command("rss-feed.json")
+        .args(["plan", "--json", FEED_URL])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let plans: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let items = plans[0]["items"].as_array().unwrap();
+    // Oldest first: the first episode has no description in the feed.
+    assert!(items[0].get("description").is_none(), "{}", items[0]);
+    assert_eq!(items[1]["description"], "A short one about small files.");
+    assert_eq!(
+        items[2]["description"],
+        "The last lap: what the water taught us & what comes next.\n\nWith two guests.\n\nBreathing\nTurns"
+    );
+}
+
+#[test]
 fn sync_ejects_the_device_when_asked() {
     let sandbox = Sandbox::new();
     let folder = sandbox.out().join("01 Talks");
