@@ -15,7 +15,7 @@ Downloading with yt-dlp stays exactly as it was (`fincast convert`,
 `fincast login` without `--record`). Recording is never chosen for you: you
 ask for it with `fincast record`, or `fincast convert --backend record`.
 
-> **Status: prototype (0.2.8).** Everything except the part that talks to
+> **Status: prototype (0.2.9).** Everything except the part that talks to
 > macOS's sound system is tested. That part, the small recorder program, was
 > written against Apple's documentation and two open-source programs that do
 > the same thing, and checked for syntax and types. On a Mac it has had one
@@ -271,8 +271,8 @@ Two things follow from a new profile every time:
   (devices / active sessions) if you want it gone at once.
 
 A run that is stopped with Ctrl-C cannot delete its profile. The next
-`fincast record`, and `fincast logout --recording`, delete what such a run
-left behind.
+`fincast record`, `fincast logout --recording` and `fincast clean` delete
+what such a run left behind.
 
 **If you prefer to sign in once**, keep a profile:
 
@@ -294,8 +294,8 @@ Everything is under fincast's configuration folder
 
 | Path | What | Removed by |
 |---|---|---|
-| `recording/session-profile-…/` | The browser profile of the run in progress. | fincast, when the run ends. |
-| the scratch folder, `tracks-…/` | With `--tracks`: the recording so far, and each finished song as a WAV file until it has become an MP3. | fincast, when the run ends. |
+| `recording/session-profile-…/` | The browser profile of the run in progress. | fincast, when the run ends; after an interrupted run, `fincast clean`. |
+| the scratch folder, `tracks-…/` | With `--tracks`: the recording so far, and each finished song as a WAV file until it has become an MP3. | fincast, when the run ends; after an interrupted run, `fincast clean`. |
 | `recording/profiles/<browser>/` | Only with `--keep-profile` or `login --record`: the kept profile, including the logins made there. | `fincast logout --recording`, or `fincast logout` |
 | `recording/fincast-audiotap` | The recorder program, unpacked from fincast itself. | Deleting it; it is unpacked again when needed. |
 

@@ -122,7 +122,8 @@ to, and fincast does not disguise itself to get around that.
   side until it expires or you end it in your account's security settings.
 - **If you stop `fincast login` with Ctrl-C**, it cannot delete the temporary
   profile at that moment, and that profile holds the session you just signed
-  in to. The next `fincast login` deletes it, and so does `fincast logout`.
+  in to. The next `fincast login` deletes it, and so do `fincast logout` and
+  `fincast clean`.
 - **A login is only handed to runs that have links for its site.** A YouTube
   run never gets the LinkedIn login, and a podcast run gets neither.
 - Not on Windows yet. On Linux, a Firefox installed as a snap may not be able
