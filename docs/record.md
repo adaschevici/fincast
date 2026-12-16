@@ -15,7 +15,7 @@ Downloading with yt-dlp stays exactly as it was (`fincast convert`,
 `fincast login` without `--record`). Recording is never chosen for you: you
 ask for it with `fincast record`, or `fincast convert --backend record`.
 
-> **Status: prototype (0.2.7).** Everything except the part that talks to
+> **Status: prototype (0.2.8).** Everything except the part that talks to
 > macOS's sound system is tested. That part, the small recorder program, was
 > written against Apple's documentation and two open-source programs that do
 > the same thing, and checked for syntax and types. On a Mac it has had one
@@ -139,7 +139,8 @@ fincast record "https://www.youtube.com/watch?v=VIDEO&list=RDVIDEO" --tracks --m
 The link is opened exactly as you give it, the page plays on by itself, and
 fincast records until `--max-minutes` have passed (give it; the default is
 four hours), the page has been silent for `--silence` seconds, or you quit
-that browser.
+that browser. The limit does not cut a song in two: the song that is playing
+when it is reached is recorded to its end, and then fincast stops.
 
 **Every song becomes an MP3 as soon as it is over**, while the next one is
 already being recorded: the folder fills up as the mix plays, numbered in the
@@ -166,10 +167,13 @@ How it knows where a song ends depends on the browser:
 
 What to know:
 
-- The song that is playing when `--max-minutes` is reached is cut off, so it
-  is left out. With Firefox, fincast then waits about 20 seconds before it
-  closes the browser, so that a song that began just before the limit is
-  recognised as such.
+- `--max-minutes 90` therefore gives you a little more than 90 minutes: the
+  last song is complete, and what was recorded of the one after it (the
+  seconds it took to notice that it had begun) is thrown away. With Firefox
+  that takes about 20 seconds longer than in other browsers.
+- A song gets a quarter of an hour past the limit to end. If it is still
+  playing then (a very long piece, or a page that never moves on), the
+  recording stops there and that song is left out, because it is cut off.
 - To stop early, quit the browser fincast opened (its window in front, then
   Cmd+Q): the song that was playing is kept as far as it got. A run that is
   interrupted (Ctrl-C, a crash, the recorder failing) keeps every song that
@@ -186,7 +190,8 @@ What to know:
   10 MB per minute, and each song is there a second time until it has
   become an MP3.
 - Since 0.2.7 the songs are converted while the recording goes on (0.2.6
-  did all of it at the end). Both have only been tried with a stand-in page,
+  did all of it at the end), and since 0.2.8 the limit waits for the end of
+  the song. All of this has only been tried with a stand-in page,
   with Firefox 162. How long the pause between two YouTube songs really is,
   and whether the titles arrive as expected on your Mac, is for you to see.
   `fincast -v record ...` prints where each song was found.
@@ -235,7 +240,7 @@ about a minute of conversion.
 | `--title TITLE` | The title for the one link given. With it, fincast asks the site nothing before the page plays. Without it, yt-dlp reads the public page **without any cookies** to learn the title and length; when the page only shows itself to signed-in visitors, the title is made up from the link (for example "LinkedIn event 7100000000000000001") and a warning says so. |
 | `--collection NAME` | The folder, as for `convert`. Without it a titled recording goes to "LinkedIn" or "YouTube". |
 | `--silence SECONDS` | How much silence ends a recording (default 30). Raise it for talks with long quiet stretches. |
-| `--max-minutes MIN` | Stop after this long at the latest (default 240). |
+| `--max-minutes MIN` | Stop after this long at the latest (default 240). With `--tracks` the song that is playing then is finished first, for a quarter of an hour more at most. |
 | `--listen` | Leave the video audible while it is recorded. |
 | `--browser NAME\|PATH` | The browser to play in, as for `fincast login`. |
 | `--tracks` | The page plays one song after another: record until it stops and make one file per song, each as soon as the song is over. See [A mix: one file per song](#a-mix-one-file-per-song). |
