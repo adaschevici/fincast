@@ -426,7 +426,11 @@ impl Job<'_> {
             let name = name.to_string_lossy();
             // Cookies are needed by yt-dlp for the next item, and the songs
             // of a recording wait in their folder for their turn.
-            if name.starts_with(COOKIES_PREFIX) || name.starts_with(TRACKS_PREFIX) {
+            // And the note that this run is using the folder stays.
+            if name.starts_with(COOKIES_PREFIX)
+                || name.starts_with(TRACKS_PREFIX)
+                || name == crate::clean::IN_USE
+            {
                 continue;
             }
             let _ = if path.is_dir() {

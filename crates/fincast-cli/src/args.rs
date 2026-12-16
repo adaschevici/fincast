@@ -67,6 +67,10 @@ pub enum Command {
     Login(LoginArgs),
     /// Remove a login that `fincast login` saved.
     Logout(LogoutArgs),
+    /// Remove what interrupted runs left behind: scratch folders with
+    /// downloads, fragments and recordings, temporary browser profiles and
+    /// half-written files. Finished MP3s and saved logins stay.
+    Clean(CleanArgs),
 }
 
 /// `--profile`
@@ -271,6 +275,27 @@ pub struct LogoutArgs {
     /// login in it.
     #[arg(long)]
     pub recording: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct CleanArgs {
+    /// The output directory to look for half-written files in (default: as
+    /// for `convert`).
+    #[arg(short, long, value_name = "DIR")]
+    pub output: Option<PathBuf>,
+
+    /// Show what would be removed without removing anything.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Also remove what a fincast that is still running is working with.
+    #[arg(long)]
+    pub force: bool,
+
+    /// Also sign out: remove the saved logins and the browser profile kept
+    /// for recording, like `fincast logout`.
+    #[arg(long)]
+    pub logins: bool,
 }
 
 #[derive(Debug, Args)]

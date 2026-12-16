@@ -2,6 +2,7 @@
 //! folders for a Shokz OpenSwim Pro.
 
 mod args;
+mod clean;
 mod config;
 mod container;
 mod context;
@@ -65,6 +66,7 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
         Command::UpdateYtdlp => doctor::update_ytdlp(&config).await,
         Command::Login(args) => login::run(&args, &config),
         Command::Logout(args) => login::logout(&args),
+        Command::Clean(args) => clean::run(&args, &config),
     }
 }
 

@@ -135,6 +135,7 @@ impl Engine {
     pub fn build(&self, refresh: bool) -> anyhow::Result<()> {
         let context = tempfile::TempDir::with_prefix("fincast-image-")
             .context("could not create a directory for the image recipe")?;
+        crate::clean::mark_in_use(context.path());
         std::fs::write(context.path().join("Dockerfile"), DOCKERFILE)
             .context("could not write the image recipe")?;
         let mut command = Command::new(&self.program);

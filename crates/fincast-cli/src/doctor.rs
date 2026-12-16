@@ -144,6 +144,7 @@ pub async fn run(args: &DoctorArgs, config: &Config) -> anyhow::Result<Outcome> 
     let scratch =
         TempDir::with_prefix("fincast-doctor-").context("could not create a scratch directory")?;
     let scratch = scratch.path();
+    crate::clean::mark_in_use(scratch);
     let mut problems = 0u32;
     println!("fincast {}", env!("CARGO_PKG_VERSION"));
 
@@ -323,6 +324,7 @@ pub async fn update_ytdlp(config: &Config) -> anyhow::Result<Outcome> {
     let tools = Tools::locate(config);
     let scratch =
         TempDir::with_prefix("fincast-update-").context("could not create a scratch directory")?;
+    crate::clean::mark_in_use(scratch.path());
     let ytdlp = tools.ytdlp_in(scratch.path());
     if let Some(engine) = &tools.container {
         // Inside the image yt-dlp cannot update itself; rebuild its layer instead.

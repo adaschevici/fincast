@@ -228,6 +228,7 @@ impl Session {
             tracing::info!("using the cookies you provided");
         }
         let work = private_temp_dir("fincast-").context("could not create a scratch directory")?;
+        crate::clean::mark_in_use(work.path());
         let mut cookies_path = cookies.path();
         // Logins made with `fincast login` apply to their own site's links
         // only, and not at all when cookies were given explicitly.

@@ -1571,8 +1571,10 @@ fn a_run_that_is_killed_keeps_the_songs_that_were_over() {
          while :; do sleep 0.1; done\n",
     );
     let folder = sandbox.out().join("01 YouTube");
+    std::fs::create_dir_all(sandbox.path("tmp")).unwrap();
     let output = sandbox
         .command("youtube-video.json")
+        .env("TMPDIR", sandbox.path("tmp"))
         .env(
             "FAKE_WAIT_FOR",
             folder.join("002 - Morning mix (track 02).mp3"),
@@ -1601,6 +1603,72 @@ fn a_run_that_is_killed_keeps_the_songs_that_were_over() {
         let seconds = seconds_of(&folder.join(name));
         assert!((seconds - expected).abs() < 0.3, "{name}: {seconds}");
     }
+
+    // What it could not tidy up: its scratch folder with the recording, and
+    // the browser profile. `fincast clean` removes both and nothing else.
+    let left = |dir: &str, prefix: &str| -> Vec<PathBuf> {
+        std::fs::read_dir(sandbox.path(dir))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(prefix))
+            })
+            .collect()
+    };
+    let scratch = left("tmp", "fincast-");
+    assert_eq!(scratch.len(), 1, "{scratch:?}");
+    assert!(scratch[0].join("tracks-0001/recording.wav").is_file());
+    assert_eq!(left("recording", "session-profile-").len(), 1);
+    // Something a conversion was writing when it was stopped.
+    std::fs::write(folder.join("003 - Morning mix (track 03).mp3.part"), b"x").unwrap();
+    let clean = |extra: &[&str]| {
+        let output = sandbox
+            .command("youtube-video.json")
+            .env("TMPDIR", sandbox.path("tmp"))
+            .args(["clean", "-o"])
+            .arg(sandbox.out())
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        text(&output.stdout)
+    };
+    let preview = clean(&["--dry-run"]);
+    assert!(
+        preview.contains(&format!("would remove  {}", scratch[0].display())),
+        "{preview}"
+    );
+    assert!(
+        preview.contains("3 item(s)") && preview.contains("Nothing was removed (--dry-run)"),
+        "{preview}"
+    );
+    assert!(scratch[0].is_dir());
+    let report = clean(&[]);
+    assert!(
+        report.contains("Scratch folders of interrupted runs")
+            && report.contains("Browser profiles of interrupted logins and recordings")
+            && report.contains("Half-written files in the output folder")
+            && report.contains("Removed 3 item(s)"),
+        "{report}"
+    );
+    assert!(left("tmp", "fincast-").is_empty());
+    assert!(left("recording", "session-profile-").is_empty());
+    assert!(
+        !folder
+            .join("003 - Morning mix (track 03).mp3.part")
+            .exists()
+    );
+    // The finished songs and the folder's list are untouched.
+    assert!(folder.join("001 - Morning mix (track 01).mp3").is_file());
+    assert!(folder.join("002 - Morning mix (track 02).mp3").is_file());
+    assert_eq!(
+        std::fs::read_to_string(folder.join(".fincast.json")).unwrap(),
+        manifest
+    );
+    let report = clean(&[]);
+    assert!(report.contains("Nothing to clean"), "{report}");
 }
 
 #[test]

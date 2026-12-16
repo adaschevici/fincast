@@ -80,7 +80,7 @@ pub fn kept_profiles() -> Vec<String> {
 }
 
 /// Folder names of the profiles made for one run start with this.
-const SESSION_PREFIX: &str = "session-profile-";
+pub(crate) const SESSION_PREFIX: &str = "session-profile-";
 
 /// Deletes the profiles of runs that did not get to delete their own (a run
 /// stopped with Ctrl-C, a crash). Returns how many there were.
@@ -1240,6 +1240,7 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                     .map_err(|err| {
                         Error::Io(format!("could not create a browser profile: {err}"))
                     })?;
+                crate::clean::mark_in_use(dir.path());
                 *session = Some(dir);
             }
             match session.as_ref() {
@@ -1526,6 +1527,7 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
         let helper = helper::locate(&dir)?;
         let scratch = tempfile::TempDir::with_prefix("fincast-record-test-")
             .context("could not create a scratch directory")?;
+        crate::clean::mark_in_use(scratch.path());
         let tone_file = scratch.path().join("tone.wav");
         tone::write(&tone_file, 5.0)?;
         // Test hook: another player than macOS's afplay.

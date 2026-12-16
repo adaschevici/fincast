@@ -71,7 +71,7 @@ pub fn file_for(site: Site) -> Option<PathBuf> {
 
 /// Folder names of the temporary browser profiles `fincast login` makes
 /// start with this.
-const PROFILE_PREFIX: &str = "browser-profile-";
+pub(crate) const PROFILE_PREFIX: &str = "browser-profile-";
 
 /// Deletes the temporary profiles of logins that did not get to delete their
 /// own (stopped with Ctrl-C, a crash). Such a profile holds a signed-in
@@ -417,6 +417,7 @@ mod unix {
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .tempdir_in(dir)
             .context("could not create a temporary browser profile")?;
+        crate::clean::mark_in_use(profile.path());
 
         println!(
             "Opening {} with a new, empty profile. The profile you normally use, and its cookies, \

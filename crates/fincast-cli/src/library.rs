@@ -143,7 +143,7 @@ fn resolve(root: &Path, folders: &[Folder], what: &str) -> anyhow::Result<Target
     }
 }
 
-fn human_size(bytes: u64) -> String {
+pub(crate) fn human_size(bytes: u64) -> String {
     const MB: f64 = 1024.0 * 1024.0;
     let megabytes = bytes as f64 / MB;
     if megabytes >= 1024.0 {
