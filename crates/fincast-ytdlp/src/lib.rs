@@ -182,13 +182,19 @@ impl YtDlp {
         // The cookies path is not secret but there is no reason to log it.
         tracing::debug!(program = %self.program.display(), args = ?args, "running yt-dlp");
         let output = command.output().await.map_err(|err| {
+            let missing = err.kind() == std::io::ErrorKind::NotFound;
             if let Some((launcher, _)) = &self.launcher {
-                Error::Tool(format!(
+                let text = format!(
                     "could not start yt-dlp through '{}': {err}",
                     launcher.display()
-                ))
-            } else if err.kind() == std::io::ErrorKind::NotFound {
-                Error::Tool(format!(
+                );
+                if missing {
+                    Error::ToolMissing(text)
+                } else {
+                    Error::Tool(text)
+                }
+            } else if missing {
+                Error::ToolMissing(format!(
                     "yt-dlp was not found (looked for '{}'); {INSTALL_HINT}",
                     self.program.display()
                 ))

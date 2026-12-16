@@ -303,6 +303,21 @@ impl Session {
         })
     }
 
+    /// The error to end the run with, when `error` means that no other
+    /// link or item can work either (a tool that is not installed).
+    pub fn stop_for(&self, error: &Error) -> Option<anyhow::Error> {
+        if !error.stops_the_run() {
+            return None;
+        }
+        let advice = if self.tools.container.is_none() {
+            "\nOr let fincast run yt-dlp and ffmpeg in a container instead of installing them: \
+             put `--tools container` right after `fincast`, or set FINCAST_TOOLS=container once."
+        } else {
+            ""
+        };
+        Some(anyhow::anyhow!("{error}{advice}"))
+    }
+
     /// The recorder, when this run records pages that play song after song
     /// (`--tracks`).
     pub fn track_recorder(&self) -> Option<&Recorder> {

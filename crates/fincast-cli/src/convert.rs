@@ -127,6 +127,10 @@ pub async fn run(mut args: ConvertArgs, config: &Config) -> anyhow::Result<Outco
         };
         for (url, plan) in picked {
             let result = job.convert_plan(plan, &mut outcome).await;
+            if let Some(stop) = result.as_ref().err().and_then(|e| session.stop_for(e)) {
+                progress.finish();
+                return Err(stop);
+            }
             tally(result, &url, &mut outcome);
         }
     } else {
@@ -135,6 +139,10 @@ pub async fn run(mut args: ConvertArgs, config: &Config) -> anyhow::Result<Outco
             let mut plan = match session.resolve(url).await {
                 Ok(plan) => plan,
                 Err(error) => {
+                    if let Some(stop) = session.stop_for(&error) {
+                        progress.finish();
+                        return Err(stop);
+                    }
                     progress.line(format!("FAILED  {url}: {error}"));
                     outcome.fail(url.clone(), error);
                     continue;
@@ -155,6 +163,10 @@ pub async fn run(mut args: ConvertArgs, config: &Config) -> anyhow::Result<Outco
                 }
                 None => job.convert_plan(plan, &mut outcome).await,
             };
+            if let Some(stop) = result.as_ref().err().and_then(|e| session.stop_for(e)) {
+                progress.finish();
+                return Err(stop);
+            }
             tally(result, url, &mut outcome);
         }
     }
@@ -205,6 +217,9 @@ impl Job<'_> {
             let mut plan = match self.session.resolve(url).await {
                 Ok(plan) => plan,
                 Err(error) => {
+                    if let Some(stop) = self.session.stop_for(&error) {
+                        return Err(stop);
+                    }
                     self.progress.line(format!("FAILED  {url}: {error}"));
                     outcome.fail(url.clone(), error);
                     continue;
@@ -500,6 +515,11 @@ impl Job<'_> {
                 save_manifest(&folder.path, &folder.manifest)?;
                 outcome.succeeded += 1;
                 true
+            }
+            // Without the tool the next item fails the same way.
+            Err(error) if error.stops_the_run() => {
+                self.clear_scratch();
+                return Err(error);
             }
             Err(error) => {
                 self.progress

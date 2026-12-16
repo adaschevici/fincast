@@ -145,14 +145,20 @@ impl Ffmpeg {
             .output()
             .await
             .map_err(|err| {
+                let missing = err.kind() == std::io::ErrorKind::NotFound;
                 if let Some((launcher, _)) = &self.launcher {
-                    Error::Tool(format!(
+                    let text = format!(
                         "could not start '{}' through '{}': {err}",
                         program.display(),
                         launcher.display()
-                    ))
-                } else if err.kind() == std::io::ErrorKind::NotFound {
-                    Error::Tool(format!(
+                    );
+                    if missing {
+                        Error::ToolMissing(text)
+                    } else {
+                        Error::Tool(text)
+                    }
+                } else if missing {
+                    Error::ToolMissing(format!(
                         "'{}' was not found; {FFMPEG_INSTALL_HINT}",
                         program.display()
                     ))

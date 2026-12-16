@@ -26,6 +26,9 @@ pub async fn run(mut args: PlanArgs, config: &Config) -> anyhow::Result<Outcome>
                 plans.push(plan);
             }
             Err(error) => {
+                if let Some(stop) = session.stop_for(&error) {
+                    return Err(stop);
+                }
                 eprintln!("error: {url}: {error}");
                 outcome.fail(url, error);
             }

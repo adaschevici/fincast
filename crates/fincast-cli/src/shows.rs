@@ -108,10 +108,14 @@ fn library_path() -> anyhow::Result<PathBuf> {
 #[cfg(unix)]
 fn permission_hint(err: &std::io::Error) -> &'static str {
     if cfg!(target_os = "macos") && err.raw_os_error() == Some(1) {
-        "\nmacOS did not let the terminal app you run fincast in read the Podcasts app's files. \
-         Allow it when macOS asks whether the app may access data from other apps, or give the \
-         terminal app Full Disk Access under System Settings > Privacy & Security, then run the \
-         command again."
+        "\nmacOS did not let the terminal app you run fincast in read the Podcasts app's files.\n\
+         Without giving the terminal app any permission: in Finder, copy the files whose names \
+         start with MTLibrary.sqlite out of that folder into a folder of your own, then run\n  \
+         fincast shows --library YOUR-FOLDER/MTLibrary.sqlite --links > podcasts.txt\n\
+         and convert with `--from-file podcasts.txt`. Do it again when you follow new shows.\n\
+         Or allow the terminal app to read the Podcasts app's data under System Settings > \
+         Privacy & Security (where macOS offers it, limit the access to the Podcasts app \
+         instead of the full disk), then run the command again."
     } else {
         ""
     }
@@ -225,6 +229,14 @@ pub fn library() -> anyhow::Result<Vec<Show>> {
     read_library(&library_path()?)
 }
 
+/// The shows of the library file the user named, or of the app's own.
+fn library_or(copy: Option<&Path>) -> anyhow::Result<Vec<Show>> {
+    match copy {
+        Some(copy) => read_library(copy),
+        None => library(),
+    }
+}
+
 /// The links of the shows you follow, for `--followed`.
 pub fn followed_links() -> anyhow::Result<Vec<String>> {
     let shows = library()?;
@@ -314,7 +326,7 @@ fn listing(shows: &[&Show], all: bool, hidden: usize) -> String {
 }
 
 pub fn run(args: &ShowsArgs) -> anyhow::Result<Outcome> {
-    let shows = library()?;
+    let shows = library_or(args.library.as_deref())?;
     let chosen: Vec<&Show> = shows
         .iter()
         .filter(|show| args.all || show.followed)

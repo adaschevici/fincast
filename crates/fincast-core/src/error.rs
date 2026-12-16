@@ -43,6 +43,11 @@ pub enum Error {
     /// A required external tool is missing or broken.
     #[error("{0}")]
     Tool(String),
+    /// A required external tool could not be started at all: it is not
+    /// installed. Nothing else in the run can work either, so a run stops at
+    /// the first of these instead of reporting it for every link.
+    #[error("{0}")]
+    ToolMissing(String),
     /// Bad input from the user (URL, date, option value).
     #[error("{0}")]
     Invalid(String),
@@ -65,6 +70,11 @@ impl Error {
         matches!(self, Error::Unsupported(Unsupported::Drm(_)))
     }
 
+    /// True when no other link or item of the run can work either.
+    pub fn stops_the_run(&self) -> bool {
+        matches!(self, Error::ToolMissing(_))
+    }
+
     /// Whether the router may try the next backend after this error.
     ///
     /// DRM, sign-in walls and missing items are final: a different backend
@@ -77,6 +87,7 @@ impl Error {
             Error::AuthRequired(_)
             | Error::Unavailable(_)
             | Error::Tool(_)
+            | Error::ToolMissing(_)
             | Error::Invalid(_)
             | Error::Io(_)
             | Error::Tag(_) => false,

@@ -83,6 +83,10 @@ pub const TOPICS: &[Topic] = &[
                 "Everything in the library, also what you do not follow",
                 "fincast shows --all",
             ),
+            ex(
+                "From a copy of the library that you made yourself in Finder",
+                "fincast shows --library ~/podcasts-copy/MTLibrary.sqlite --links > podcasts.txt",
+            ),
         ],
     },
     Topic {

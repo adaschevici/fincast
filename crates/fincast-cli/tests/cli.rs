@@ -812,6 +812,66 @@ fn missing_ytdlp_is_exit_code_1_with_install_advice() {
 }
 
 #[test]
+fn a_missing_tool_stops_the_run_at_the_first_link() {
+    let sandbox = Sandbox::new();
+    let other = "https://feeds.example.org/other.xml";
+    // Said once, not for every link, and with the way that needs no install.
+    for command in [
+        vec!["convert", FEED_URL, other],
+        vec!["convert", "--pick", FEED_URL, other],
+    ] {
+        let output = sandbox
+            .command("rss-feed.json")
+            .env("FINCAST_YTDLP", "fincast-no-such-yt-dlp")
+            .env("FINCAST_PICK", "all")
+            .args(&command)
+            .arg("-o")
+            .arg(sandbox.out())
+            .output()
+            .unwrap();
+        assert_exit(&output, 1);
+        let stderr = text(&output.stderr);
+        assert_eq!(
+            stderr.matches("yt-dlp was not found").count(),
+            1,
+            "{stderr}"
+        );
+        assert!(stderr.contains("--tools container"), "{stderr}");
+        assert!(!stderr.contains("other.xml"), "{stderr}");
+    }
+    let output = sandbox
+        .command("rss-feed.json")
+        .env("FINCAST_YTDLP", "fincast-no-such-yt-dlp")
+        .args(["plan", FEED_URL, other])
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    let stderr = text(&output.stderr);
+    assert_eq!(
+        stderr.matches("yt-dlp was not found").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(stderr.contains("FINCAST_TOOLS=container"), "{stderr}");
+
+    // The same when the converter is the one that is missing: the first
+    // episode says so, the other two are not tried.
+    let output = sandbox
+        .command("rss-feed.json")
+        .env("FINCAST_FFMPEG", "fincast-no-such-ffmpeg")
+        .env("FINCAST_FFPROBE", "fincast-no-such-ffprobe")
+        .args(["convert", FEED_URL, "-o"])
+        .arg(sandbox.out())
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    let stderr = text(&output.stderr);
+    assert_eq!(stderr.matches("was not found").count(), 1, "{stderr}");
+    assert!(stderr.contains("--tools container"), "{stderr}");
+    assert_eq!(sandbox.downloads(), 1, "{stderr}");
+}
+
+#[test]
 fn bad_input_is_exit_code_1() {
     let sandbox = Sandbox::new();
     assert_exit(
@@ -978,6 +1038,16 @@ fn the_shows_followed_in_apple_podcasts_are_listed_and_converted() {
         stdout.contains("fincast convert --followed --since 7d"),
         "{stdout}"
     );
+
+    // A copy of the library can be named instead of the app's own file.
+    let named = sandbox
+        .command("rss-feed.json")
+        .args(["shows", "--library"])
+        .arg(&library)
+        .output()
+        .unwrap();
+    assert_exit(&named, 0);
+    assert_eq!(text(&named.stdout), stdout);
 
     let output = run(&["shows", "--all"]);
     assert_exit(&output, 0);

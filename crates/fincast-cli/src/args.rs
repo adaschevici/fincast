@@ -346,6 +346,12 @@ pub struct ShowsArgs {
     /// convert from it.
     #[arg(long)]
     pub links: bool,
+
+    /// Read this copy of the Podcasts app's library (its `MTLibrary.sqlite`)
+    /// instead of the app's own file: for when you would rather copy the
+    /// file yourself than let the terminal app read other apps' data.
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub library: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
