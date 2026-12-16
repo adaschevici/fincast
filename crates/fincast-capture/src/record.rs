@@ -58,6 +58,17 @@ pub enum Stop {
     MaxLength,
     /// The sound output changed its sample rate or channels midway.
     FormatChanged,
+    /// The watcher of [`record_watched`] had what it was waiting for.
+    Asked,
+}
+
+/// What the watcher of [`record_watched`] wants next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    /// Keep recording.
+    Continue,
+    /// End the recording here: see [`Stop::Asked`].
+    Stop,
 }
 
 /// What the recorder is doing.
@@ -357,14 +368,15 @@ pub fn record(
     settings: &Settings,
     on_progress: impl FnMut(&Progress),
 ) -> Result<Recording> {
-    record_watched(events, path, settings, on_progress, |_| Ok(()))
+    record_watched(events, path, settings, on_progress, |_| Ok(Next::Continue))
 }
 
 /// Like [`record`], and tells `watch` how far the recording is, for every
 /// message and at least four times a second. What `watch` is told about can
 /// be read from the file right away, so that a long recording can be used
 /// while it is still being made. `watch` must not wait for anything: the
-/// sound keeps arriving. An error it returns ends the recording.
+/// sound keeps arriving. It can end the recording with [`Next::Stop`], and
+/// an error it returns ends it as a failure.
 ///
 /// The finished recording can be a little shorter than what `watch` was
 /// last told: the silence at its end is taken off.
@@ -373,7 +385,7 @@ pub fn record_watched(
     path: &Path,
     settings: &Settings,
     mut on_progress: impl FnMut(&Progress),
-    mut watch: impl FnMut(&Reach<'_>) -> Result<()>,
+    mut watch: impl FnMut(&Reach<'_>) -> Result<Next>,
 ) -> Result<Recording> {
     let started = Instant::now();
     let mut gate = Gate::new(path, settings);
@@ -393,10 +405,13 @@ pub fn record_watched(
             break stop;
         }
         gate.flush()?;
-        watch(&Reach {
+        let next = watch(&Reach {
             frames: gate.frames(),
             breaks: &gate.breaks,
         })?;
+        if next == Next::Stop && gate.frames() > 0 {
+            break Stop::Asked;
+        }
         if now.saturating_sub(reported) >= Duration::from_millis(500) {
             reported = now;
             on_progress(&gate.progress(now));
@@ -647,7 +662,7 @@ mod tests {
             |reach| {
                 let in_file = std::fs::metadata(&path).map_or(0, |meta| meta.len());
                 reached.push((reach.frames, in_file));
-                Ok(())
+                Ok(Next::Continue)
             },
         )
         .unwrap();
@@ -678,6 +693,28 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, Error::Tracks(_)), "{error}");
+
+        // A watcher that has enough ends it for good, once there is sound.
+        let (sender, receiver) = channel();
+        for message in [format(), silence(1.0), sound(2.0), sound(3.0), sound(4.0)] {
+            sender.send(Event::Message(message)).unwrap();
+        }
+        let recording = record_watched(
+            &receiver,
+            &path,
+            &settings(),
+            |_| {},
+            |reach| {
+                Ok(if reach.frames >= rate * 4 {
+                    Next::Stop
+                } else {
+                    Next::Continue
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(recording.stop, Stop::Asked);
+        assert!((seconds(&recording) - 5.3).abs() < 0.11, "{recording:?}");
         drop(sender);
     }
 

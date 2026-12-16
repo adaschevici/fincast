@@ -571,7 +571,7 @@ mod unix {
     use fincast_capture::record::human;
     use fincast_capture::session::{self, Page};
     use fincast_capture::tracks::{self, Cutter};
-    use fincast_capture::{Reach, Recording, Stage, Stop, Tap, record, record_watched, tone};
+    use fincast_capture::{Next, Reach, Recording, Stage, Stop, Tap, record, record_watched, tone};
     use fincast_core::pipeline::MediaData;
 
     use super::*;
@@ -700,7 +700,18 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
             Stop::MaxLength if at_video_length => "the video's length was reached".to_owned(),
             Stop::MaxLength => "the length limit was reached".to_owned(),
             Stop::FormatChanged => "the sound output of this computer changed".to_owned(),
+            Stop::Asked => "the song that was playing at the limit is over".to_owned(),
         }
+    }
+
+    /// With `--tracks`, a song that is playing when `--max-minutes` is
+    /// reached is recorded to its end, if that comes within this time.
+    fn overtime() -> Duration {
+        // Test hook: do not wait a quarter of an hour in tests.
+        std::env::var("FINCAST_RECORD_OVERTIME_SECS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .map_or(Duration::from_secs(15 * 60), Duration::from_secs)
     }
 
     /// What the session file of a Firefox profile has shown so far.
@@ -864,6 +875,10 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
         titles: Option<Arc<Mutex<Seen>>>,
         /// `--track-gap`.
         gap: Duration,
+        /// `--max-minutes`: the song that is playing then is the last one.
+        limit: Duration,
+        /// Whether that song is over.
+        enough: bool,
         /// The page of the song that is being recorded, once known.
         current: Option<Page>,
         /// Whether songs are told apart by silence, because no page is known.
@@ -887,7 +902,7 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
             &mut self,
             reach: &Reach<'_>,
             watch: Option<&PageWatch>,
-        ) -> fincast_capture::Result<()> {
+        ) -> fincast_capture::Result<Next> {
             if self.stop.load(Ordering::SeqCst) {
                 return Err(fincast_capture::Error::Tracks(
                     "the recording was stopped".to_owned(),
@@ -897,7 +912,12 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
             for page in watch.map(PageWatch::changes).unwrap_or_default() {
                 self.waiting.push_back((page, reach.frames));
             }
-            self.cut(reach.breaks, false)
+            self.cut(reach.breaks, false)?;
+            Ok(if self.enough {
+                Next::Stop
+            } else {
+                Next::Continue
+            })
         }
 
         /// Cuts wherever a song is known to have ended. `over` says that
@@ -908,6 +928,9 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
             let early = self.cutter.frames_in(session::WRITE_LAG);
             let ahead = self.cutter.frames_in(tracks::AHEAD);
             while let Some((_, seen)) = self.waiting.front() {
+                if self.enough {
+                    return Ok(());
+                }
                 let seen = *seen;
                 // The first page fincast learns of is the one that has been
                 // playing all along, however late Firefox tells.
@@ -941,7 +964,9 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                     || self.cutter.frames() > self.cutter.frames_in(NO_PAGE_KNOWN);
                 if self.by_silence {
                     for frame in self.cutter.silence_cuts(self.gap, breaks) {
-                        self.close(frame)?;
+                        if !self.enough {
+                            self.close(frame)?;
+                        }
                     }
                 }
             }
@@ -950,10 +975,46 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
 
         /// The song that is being recorded ends at `frame`.
         fn close(&mut self, frame: u64) -> fincast_capture::Result<()> {
+            // The song that was playing when the limit was reached is the
+            // last one: what follows it is not wanted.
+            self.enough |= frame >= self.cutter.frames_in(self.limit);
             match self.cutter.cut(frame)? {
                 Some(piece) => self.hand_over(piece),
                 None => Ok(()),
             }
+        }
+
+        /// What to tell the user at the end: how many songs there were and
+        /// how they were told apart. Without a song, the recording failed.
+        fn report(&self) -> Result<Vec<String>> {
+            if self.count == 0 {
+                return Err(Error::Backend {
+                    backend: BackendKind::Record,
+                    message: "nothing of at least five seconds was recorded".to_owned(),
+                });
+            }
+            let how = if self.current.is_some() {
+                "cut where the page moved on to the next one; titles from Firefox".to_owned()
+            } else {
+                format!(
+                    "cut at every silence of {} seconds or more (--track-gap); {}",
+                    self.gap.as_secs_f32(),
+                    if self.watched {
+                        "Firefox did not show what was playing, so they are numbered"
+                    } else {
+                        "only Firefox shows fincast what is playing, so they are numbered"
+                    }
+                )
+            };
+            let mut lines = vec![format!("  {} song(s), {how}", self.count)];
+            if self.estimated > 0 {
+                lines.push(format!(
+                    "  warning: {} song(s) start without a pause before them; where they were \
+                     cut is an estimate",
+                    self.estimated
+                ));
+            }
+            Ok(lines)
         }
 
         fn hand_over(&mut self, piece: tracks::Piece) -> fincast_capture::Result<()> {
@@ -996,7 +1057,13 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
         browser: Child,
         watch: Option<PageWatch>,
         wav: PathBuf,
+        /// As the user set them, but for the length: that is the limit and
+        /// the overtime together.
         settings: Settings,
+        /// `--max-minutes`.
+        limit: Duration,
+        /// How much longer a song may take to end.
+        overtime: Duration,
         progress: Progress,
         songs: Songs,
     }
@@ -1010,6 +1077,8 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                 watch,
                 wav,
                 settings,
+                limit,
+                overtime,
                 progress,
                 mut songs,
             } = self;
@@ -1024,15 +1093,25 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                             human(at.elapsed),
                             human(settings.start_timeout)
                         ),
-                        Stage::Recording => format!(
-                            "recording {} of at most {}  {}",
-                            human(at.recorded),
-                            human(settings.max_length),
-                            watch
+                        Stage::Recording => {
+                            let playing = watch
                                 .as_ref()
                                 .and_then(PageWatch::now_playing)
-                                .unwrap_or_default()
-                        ),
+                                .unwrap_or_default();
+                            if at.recorded < limit {
+                                format!(
+                                    "recording {} of {}  {playing}",
+                                    human(at.recorded),
+                                    human(limit)
+                                )
+                            } else {
+                                format!(
+                                    "recording {}: past {}, until this song is over  {playing}",
+                                    human(at.recorded),
+                                    human(limit)
+                                )
+                            }
+                        }
                     });
                 },
                 |reach| songs.round(reach, watch.as_ref()),
@@ -1048,13 +1127,33 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                     return Err(recording_error(error, &said));
                 }
             };
+            let frames =
+                (recording.duration.as_secs_f64() * f64::from(recording.sample_rate)) as u64;
+            if recording.stop == Stop::Asked {
+                // The last song is handed over; what was recorded of the
+                // one after it is not kept.
+                terminate(&mut browser);
+                drop(watch.map(PageWatch::finish));
+                let _ = std::fs::remove_file(&wav);
+                progress.line(format!(
+                    "  recorded {} ({})",
+                    human(songs.cutter.time(songs.cutter.start())),
+                    stop_reason(recording.stop, settings.silence, false)
+                ));
+                return songs.report();
+            }
             progress.line(format!(
                 "  recorded {} ({})",
                 human(recording.duration),
-                stop_reason(recording.stop, settings.silence, false)
+                match recording.stop {
+                    Stop::MaxLength if !overtime.is_zero() => format!(
+                        "the song that was playing after {} had not ended {} later",
+                        human(limit),
+                        human(overtime)
+                    ),
+                    stop => stop_reason(stop, settings.silence, false),
+                }
             ));
-            let frames =
-                (recording.duration.as_secs_f64() * f64::from(recording.sample_rate)) as u64;
             // What becomes known from here on happened at the end.
             for (_, seen) in &mut songs.waiting {
                 *seen = (*seen).min(frames);
@@ -1088,6 +1187,10 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
             let rest = (|| {
                 songs.cutter.end(frames)?;
                 songs.cut(&recording.breaks, true)?;
+                if songs.enough {
+                    // Only now it is known that the last song was over.
+                    return Ok(None);
+                }
                 songs.cutter.cut(u64::MAX)
             })();
             let _ = std::fs::remove_file(&wav);
@@ -1107,33 +1210,7 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                     .map_err(|error| recording_error(error, ""))?,
                 None => {}
             }
-            if songs.count == 0 {
-                return Err(Error::Backend {
-                    backend: BackendKind::Record,
-                    message: "nothing of at least five seconds was recorded".to_owned(),
-                });
-            }
-            let how = if songs.current.is_some() {
-                "cut where the page moved on to the next one; titles from Firefox".to_owned()
-            } else {
-                format!(
-                    "cut at every silence of {} seconds or more (--track-gap); {}",
-                    songs.gap.as_secs_f32(),
-                    if songs.watched {
-                        "Firefox did not show what was playing, so they are numbered"
-                    } else {
-                        "only Firefox shows fincast what is playing, so they are numbered"
-                    }
-                )
-            };
-            lines.push(format!("  {} song(s), {how}", songs.count));
-            if songs.estimated > 0 {
-                lines.push(format!(
-                    "  warning: {} song(s) start without a pause before them; where they were \
-                     cut is an estimate",
-                    songs.estimated
-                ));
-            }
+            lines.extend(songs.report()?);
             Ok(lines)
         }
     }
@@ -1264,11 +1341,16 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
             };
             let tool = |error: anyhow::Error| Error::Tool(format!("{error:#}"));
             let firefox = self.browser.family == Family::Firefox;
+            // The limit does not cut a song in two: the one playing then is
+            // finished first, within reason.
+            let limit = self.settings.max_length;
+            let overtime = overtime();
             let ends = format!(
                 "Every song becomes an MP3 as soon as it is over. It records until the page is \
-                 silent for {} seconds, {} have passed (--max-minutes) or you quit that browser.",
+                 silent for {} seconds, the song that is playing after {} (--max-minutes) is \
+                 over, or you quit that browser.",
                 self.settings.silence.as_secs(),
-                human(self.settings.max_length),
+                human(limit),
             );
             let (mut browser, profile) = self.open(url, &ends, firefox)?;
             self.count.set(self.count.get() + 1);
@@ -1297,7 +1379,12 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                 tap,
                 browser,
                 wav: wav.clone(),
-                settings: self.settings.clone(),
+                settings: Settings {
+                    max_length: limit + overtime,
+                    ..self.settings.clone()
+                },
+                limit,
+                overtime,
                 progress: self.progress.clone(),
                 songs: Songs {
                     cutter: Cutter::new(
@@ -1309,6 +1396,8 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                     watched: watch.is_some(),
                     titles: watch.as_ref().map(PageWatch::seen),
                     gap: self.track_gap,
+                    limit,
+                    enough: false,
                     current: None,
                     by_silence: false,
                     waiting: VecDeque::new(),

@@ -874,7 +874,8 @@ fn a_page_that_plays_on_is_cut_into_numbered_songs() {
     assert!(
         stderr.contains(
             "Every song becomes an MP3 as soon as it is over. It records until the page is \
-             silent for 2 seconds"
+             silent for 2 seconds, the song that is playing after 4:00:00 (--max-minutes) is \
+             over, or you quit that browser."
         ),
         "{stderr}"
     );
@@ -945,11 +946,18 @@ fn the_song_cut_off_by_the_length_limit_is_left_out() {
     let mut stream = vec![format(), tone(25.0), silence(1.5), tone(25.0), silence(1.5)];
     stream.push(tone(30.0));
     let sandbox = Sandbox::new(&stream);
-    let output = sandbox.record(
-        "youtube-video.json",
-        MIX,
-        &["--tracks", "--max-minutes", "1"],
-    );
+    // The third song does not end within the time it is given for that
+    // (none at all here; a quarter of an hour outside of tests).
+    let output = sandbox
+        .command("youtube-video.json")
+        .env("FINCAST_RECORD_OVERTIME_SECS", "0")
+        .args(["record", MIX, "--tracks", "--max-minutes", "1"])
+        .args(["--silence", "2", "-o"])
+        .arg(sandbox.out())
+        .arg("--browser")
+        .arg(sandbox.path("firefox"))
+        .output()
+        .unwrap();
     assert_exit(&output, 0);
     let stderr = text(&output.stderr);
     assert!(
@@ -978,6 +986,89 @@ fn the_song_cut_off_by_the_length_limit_is_left_out() {
             "002 - YouTube mix (track 02).mp3",
         ]
     );
+}
+
+#[test]
+fn the_song_that_is_playing_at_the_limit_is_finished() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    // The limit of one minute falls into the third song, which ends at
+    // 1:13. The fourth is not wanted.
+    let stream = [
+        format(),
+        tone(25.0),
+        silence(1.5),
+        tone(25.0),
+        silence(1.5),
+        tone(20.0),
+        silence(1.5),
+        tone(30.0),
+    ];
+    let sandbox = Sandbox::new(&stream);
+    executable(&sandbox.path("chrome"), FAKE_CHROMIUM);
+    let record = |sandbox: &Sandbox, overtime: Option<&str>| {
+        let mut command = sandbox.command("youtube-video.json");
+        if let Some(seconds) = overtime {
+            command.env("FINCAST_RECORD_OVERTIME_SECS", seconds);
+        }
+        command
+            .args(["record", MIX, "--tracks", "--max-minutes", "1"])
+            .args(["--silence", "2", "-o"])
+            .arg(sandbox.out())
+            .arg("--browser")
+            .arg(sandbox.path("chrome"))
+            .output()
+            .unwrap()
+    };
+    let output = record(&sandbox, None);
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("the song that is playing after 1:00 (--max-minutes) is over"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("recorded 1:13 (the song that was playing at the limit is over)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("3 song(s), cut at every silence"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("is left out"), "{stderr}");
+    let folder = sandbox.out().join("01 YouTube");
+    for (name, expected) in [
+        ("001 - YouTube mix (track 01).mp3", 25.5),
+        ("002 - YouTube mix (track 02).mp3", 25.7),
+        ("003 - YouTube mix (track 03).mp3", 20.7),
+    ] {
+        let seconds = seconds_of(&folder.join(name));
+        assert!((seconds - expected).abs() < 0.3, "{name}: {seconds}");
+    }
+    assert!(!folder.join("004 - YouTube mix (track 04).mp3").exists());
+
+    // A song that does not end in the time it is given for that is cut off
+    // after all, and left out.
+    let sandbox = Sandbox::new(&[format(), tone(25.0), silence(1.5), tone(100.0)]);
+    executable(&sandbox.path("chrome"), FAKE_CHROMIUM);
+    let output = record(&sandbox, Some("10"));
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains(
+            "recorded 1:10 (the song that was playing after 1:00 had not ended 0:10 later)"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "the song that was playing when the limit was reached is left out (0:43 of it \
+             were recorded)"
+        ),
+        "{stderr}"
+    );
+    assert!(stderr.contains("1 song(s)"), "{stderr}");
 }
 
 /// Packs JSON the way Firefox packs its session file, without compressing.
@@ -1169,6 +1260,74 @@ fn in_firefox_the_songs_of_a_mix_get_their_titles() {
         .filter(|entry| entry.file_name().to_string_lossy().ends_with(".mp3"))
         .count();
     assert_eq!(mp3s, 3);
+}
+
+#[test]
+fn in_firefox_the_song_at_the_limit_is_finished_too() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    // The second song plays from 0:20 to 1:10, across the limit of one
+    // minute. Firefox tells of the third song when it has begun.
+    let sandbox = Sandbox::new(&[]);
+    let parts: [Vec<Message>; 3] = [
+        vec![format(), silence(0.5), tone(19.0), silence(1.2)],
+        vec![tone(50.0), silence(1.2)],
+        vec![tone(6.0), silence(4.0)],
+    ];
+    let mut script = "#!/bin/sh\n".to_owned();
+    for (number, part) in parts.iter().enumerate() {
+        let file = sandbox.path(&format!("part-{number}.bin"));
+        write_messages(&file, part);
+        script.push_str(&format!(
+            "sleep {}\ncat '{}'\n",
+            if number == 0 { 1 } else { 2 },
+            file.display()
+        ));
+    }
+    script.push_str("cat > /dev/null\n");
+    executable(&sandbox.path("audiotap"), &script);
+    std::fs::create_dir_all(sandbox.path("sessions")).unwrap();
+    for songs in 1..=3 {
+        std::fs::write(
+            sandbox.path(&format!("sessions/{songs}")),
+            session_after(songs),
+        )
+        .unwrap();
+    }
+    executable(&sandbox.path("firefox"), FAKE_FIREFOX_WITH_SESSION);
+    let output = sandbox
+        .command("youtube-video.json")
+        .env("FAKE_SESSIONS", sandbox.path("sessions"))
+        .args(["record", MIX, "--tracks", "--max-minutes", "1"])
+        .args(["--silence", "2", "-o"])
+        .arg(sandbox.out())
+        .arg("--browser")
+        .arg(sandbox.path("firefox"))
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("recorded 1:11 (the song that was playing at the limit is over)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("2 song(s), cut where the page moved on"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("is left out"), "{stderr}");
+    let folder = sandbox.out().join("01 YouTube");
+    for (name, expected) in [
+        ("001 - First Song.mp3", 19.7),
+        ("002 - Second Song.mp3", 50.7),
+    ] {
+        let file = folder.join(name);
+        assert!(file.is_file(), "{name}: {stderr}");
+        let seconds = seconds_of(&file);
+        assert!((seconds - expected).abs() < 0.3, "{name}: {seconds}");
+    }
+    assert!(!folder.join("003 - Third Song.mp3").exists());
 }
 
 #[test]
@@ -1486,6 +1645,7 @@ fn a_song_that_began_just_before_the_limit_is_not_part_of_the_one_before() {
         .command("youtube-video.json")
         .env("FAKE_SESSIONS", sandbox.path("sessions"))
         .env("FINCAST_RECORD_SETTLE_SECS", "2")
+        .env("FINCAST_RECORD_OVERTIME_SECS", "0")
         .args(["record", MIX, "--tracks", "--max-minutes", "1", "-o"])
         .arg(sandbox.out())
         .arg("--browser")

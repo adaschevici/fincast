@@ -187,7 +187,9 @@ pub struct RecordArgs {
     #[arg(long, value_name = "SECONDS", default_value_t = 30, value_parser = clap::value_parser!(u32).range(2..))]
     pub silence: u32,
 
-    /// Recording: stop after this many minutes at the latest.
+    /// Recording: stop after this many minutes at the latest. With --tracks
+    /// the song that is playing then is recorded to its end first (for a
+    /// quarter of an hour more at most).
     #[arg(long, value_name = "MIN", default_value_t = 240, value_parser = clap::value_parser!(u32).range(1..=360))]
     pub max_minutes: u32,
 

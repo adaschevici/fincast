@@ -32,7 +32,7 @@ pub mod tracks;
 pub mod wav;
 
 pub use protocol::Message;
-pub use record::{Progress, Reach, Recording, Settings, Stage, Stop, record, record_watched};
+pub use record::{Next, Progress, Reach, Recording, Settings, Stage, Stop, record, record_watched};
 pub use tap::{Event, Tap};
 
 /// What can go wrong while recording.
