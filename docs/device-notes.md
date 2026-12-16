@@ -37,7 +37,15 @@ items off (and correct them) as you verify.
       `udisksctl unmount` on Linux) so that the system does not warn about a
       drive that was not ejected properly. Not yet tried on a real device.
 - [ ] **Folder skipping** (hold Volume + or - for about 2 seconds) moves between
-      fincast's `NN Name` folders in number order.
+      fincast's `NN Name` folders in number order. Shokz's storage guide
+      says this needs a firmware update (no version named), while its button
+      guide gives the same hold on Volume - to the EQ switch, so it depends
+      on the firmware of the device at hand. `fincast sync --pick --wipe`
+      is the way around it: keep only what is to be heard next on the device.
+- [ ] **`fincast sync --wipe`** leaves nothing behind that the device still
+      plays (it deletes MP3, AAC, M4A, FLAC, WAV, APE and WMA files and keeps
+      everything else). Check that the device has no audio of its own in
+      another format or in a hidden place.
 - [ ] **64 kbps mono MP3 at 44.1 kHz plays** and seeks correctly (the `speech`
       profile), as does 160 kbps stereo (`music`).
 - [ ] **ID3v2.3 tags cause no trouble** (the device has no screen, but some

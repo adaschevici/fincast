@@ -39,6 +39,7 @@ fincast rename 2 "Morning"   # a new name; the number stays
 fincast remove 2/1           # delete one file (asks first; --yes skips the question)
 fincast remove 3             # delete a whole folder
 fincast sync --eject         # make the headphones match, then eject them
+fincast sync --pick --wipe   # empty the headphones, then put on them what you choose
 ```
 
 A folder or file is named by **its number in `fincast list`**, by its name,
@@ -101,6 +102,33 @@ To know which files are its own, `sync` keeps a small file on the headphones,
   run starts over to be sure of the order.
 - `fincast sync --rebuild` takes everything fincast copied off the headphones
   and writes it again from the start. Use it if the order ever seems wrong.
+- `fincast sync --wipe` goes further and is the one exception to the first
+  rule: it deletes every audio file on the headphones (MP3, AAC, M4A, FLAC,
+  WAV, APE, WMA), whoever put it there, and then writes everything again. It
+  names the files fincast did not copy and asks before it deletes them;
+  `--yes` skips the question. Files that are not audio, hidden folders and
+  Windows' `System Volume Information` are left alone.
+
+## Choosing what goes on the headphones
+
+The headphones have no screen and do not announce folders, and skipping
+between folders with the buttons depends on the firmware (see
+[device-notes.md](device-notes.md)). It is easier to keep on them only what
+you want to hear next. `fincast sync --pick` shows the output folder as a
+list, the collections with their files, with what the headphones hold ticked
+already. Tick and untick, press Enter, and the headphones hold exactly what
+is ticked: files of fincast's that are not ticked leave, a collection with
+nothing ticked leaves with its folder. The output folder itself is not
+changed, so nothing is lost; a later `fincast sync` without `--pick` puts
+everything on again.
+
+The list shows how long each file plays and adds up what is ticked. The
+length is read from the file itself (its first frame says how many frames
+follow, or else its size and bit rate do).
+
+Together with `--wipe` the headphones start empty each time:
+`fincast sync --pick --wipe --eject`. Without a terminal, `FINCAST_PICK`
+gives the picks (`all`, `none`, or numbers down the list such as `1,3,4`).
 
 What this costs: moving a folder to the front means the folders after it are
 written again. Speech files are small (about 29 MB per hour), which keeps
