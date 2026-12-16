@@ -116,7 +116,7 @@ fincast login youtube        # a separate login just for fincast (also: linkedin
 fincast logout youtube       # remove it again
 fincast clean                # remove what interrupted runs left behind
 fincast examples             # examples for every command (or: fincast examples record)
-fincast completions fish     # the script that makes the Tab key complete fincast's commands
+COMPLETE=fish fincast | source   # switch on completion with the Tab key (see below)
 ```
 
 Every command explains its options with `--help`, and every help ends with
@@ -127,34 +127,39 @@ its place.
 
 ### Completion with the Tab key
 
-`fincast completions SHELL` prints a script for fish, zsh, bash, PowerShell or
-elvish. Save it where your shell looks for completions, once, and again after
-an update of fincast that adds commands or options:
+Completion is switched on by one line that your shell runs when it starts.
+The shell then asks fincast itself what can come next, so what it offers
+always matches the fincast you have installed and nothing has to be renewed
+after an update.
 
 ```
-# fish
-fincast completions fish > ~/.config/fish/completions/fincast.fish
+# fish: in ~/.config/fish/completions/fincast.fish (or config.fish)
+COMPLETE=fish fincast | source
 
-# zsh: any folder in your fpath; this one needs
-#   fpath=(~/.zfunc $fpath)
-# in ~/.zshrc before the line that calls compinit
-mkdir -p ~/.zfunc
-fincast completions zsh > ~/.zfunc/_fincast
+# bash: in ~/.bashrc
+eval "$(COMPLETE=bash fincast)"
 
-# bash, with the bash-completion package
-mkdir -p ~/.local/share/bash-completion/completions
-fincast completions bash > ~/.local/share/bash-completion/completions/fincast
+# zsh: in ~/.zshrc, after the line that calls compinit
+source <(COMPLETE=zsh fincast)
 
-# PowerShell
-fincast completions powershell >> $PROFILE
+# PowerShell: in $PROFILE
+$env:COMPLETE = "powershell"; fincast | Out-String | Invoke-Expression; Remove-Item Env:\COMPLETE
+
+# elvish: in ~/.config/elvish/rc.elv
+eval (E:COMPLETE=elvish fincast | slurp)
 ```
 
-After that, `fincast re` and the Tab key offers `record`, `remove` and
-`rename` with what each does, `fincast record --` lists its options, and
+Run the line once by hand to have it in the shell that is open. The `eval`
+form for bash also works in the bash 3.2 that macOS comes with, where
+`source <(...)` reads nothing. `fincast completions SHELL` prints the same
+script as `COMPLETE=SHELL fincast`.
+
+After that, `fincast re` and the Tab key offers `record`, `rename` and
+`remove` with what each does, `fincast record --` lists its options, and
 options with a fixed set of values (`--profile`, `--tools`, `--backend`,
-`--order`) offer those. Options that take a folder offer folders. In fish,
-`login` and `logout` also offer the sites and `--browser` the browser names.
-Folder names of your output folder are not completed: use the numbers that
+`--order`) offer those. `login` and `logout` offer the sites, `--browser` the
+browser names, and options that take a folder or a file offer those. Folder
+names of your output folder are not completed: use the numbers that
 `fincast list` shows.
 
 ### Supported links
