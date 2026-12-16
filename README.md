@@ -230,6 +230,9 @@ Up, Page Down, Home and End move further, Space ticks an episode (on a show's
 line: all of its episodes), `a` ticks everything, `n` nothing, Enter starts
 the download, `q` or Esc leaves without downloading anything.
 
+Before the list appears fincast looks up every link, several at the same
+time (8 unless `FINCAST_LOOKUPS` says another number from 1 to 32).
+
 Episodes that are in the output folder already are not listed. A podcast
 shows its 10 latest episodes; `--limit` or `--since` list more or fewer. A
 playlist is listed whole, in its own order. The files are numbered in play
@@ -460,7 +463,9 @@ Environment variables: `FINCAST_TOOLS` (`host` or `container`),
 output directory, wins over the config file), `FINCAST_CONFIG`, `FINCAST_EJECT`
 (a program that ejects the device for `sync --eject` instead of the system's
 own; it is given the mount point), `FINCAST_PICK` (the picks of
-`convert --pick` where there is no terminal: `all`, `none` or numbers).
+`convert --pick` where there is no terminal: `all`, `none` or numbers),
+`FINCAST_LOOKUPS` (how many links `plan` and `convert --pick` look up at the
+same time, 8 by default).
 
 ## Development
 
