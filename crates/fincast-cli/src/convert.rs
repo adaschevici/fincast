@@ -1,13 +1,14 @@
 //! `fincast convert`: the full pipeline, one item at a time, in play order.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fincast_core::ordering::arrange;
 use fincast_core::pipeline::{DeviceNamer, Id3v23Tagger};
 use fincast_core::{
-    AudioProfile, BackendKind, CollectionKind, DrmStatus, Error, Item, ManifestItem, Namer, Plan,
-    Result, Sink, Tagger, TrackTags, TranscodeRequest, Transcoder, Unsupported, naming,
+    AudioProfile, BackendKind, Collection, CollectionKind, DrmStatus, Error, Item, Manifest,
+    ManifestItem, Namer, Plan, Result, Sink, Tagger, TrackTags, TranscodeRequest, Transcoder,
+    Unsupported, naming,
 };
 
 use crate::args::ConvertArgs;
@@ -15,7 +16,7 @@ use crate::config::Config;
 use crate::context::{COOKIES_PREFIX, Session, arrange_options, collect_urls, now_unix};
 use crate::outcome::Outcome;
 use crate::progress::Progress;
-use crate::record::{RecordSetup, TRACKS_PREFIX};
+use crate::record::{RecordSetup, TRACKS_PREFIX, Tracks};
 use crate::sink::{DirSink, open_folder, save_manifest};
 
 /// Settings that apply to every URL of one run.
@@ -102,19 +103,19 @@ pub async fn run(args: ConvertArgs, config: &Config) -> anyhow::Result<Outcome> 
         for warning in arrange(&mut plan, &options) {
             progress.line(format!("warning: {warning}"));
         }
-        if let Some(recorder) = session.track_recorder() {
-            // The page is recorded as it plays on; its songs are the plan.
-            progress.line(format!("{url}: recording song after song"));
-            plan = match recorder.record_tracks(&plan, url) {
-                Ok(songs) => songs,
-                Err(error) => {
-                    progress.line(format!("FAILED  {url}: {error}"));
-                    outcome.fail(url.clone(), error);
-                    continue;
+        let result = match session.track_recorder() {
+            // The page is recorded as it plays on; every song is converted
+            // when it is over.
+            Some(recorder) => {
+                progress.line(format!("{url}: recording song after song"));
+                match recorder.start_tracks(&plan, url) {
+                    Ok(tracks) => job.convert_tracks(tracks, url, &mut outcome).await,
+                    Err(error) => Err(error),
                 }
-            };
-        }
-        match job.convert_plan(plan, &mut outcome).await {
+            }
+            None => job.convert_plan(plan, &mut outcome).await,
+        };
+        match result {
             Ok((new, skipped)) => {
                 converted += new;
                 already += skipped;
@@ -141,58 +142,79 @@ pub async fn run(args: ConvertArgs, config: &Config) -> anyhow::Result<Outcome> 
     Ok(outcome)
 }
 
+/// The folder of one collection, opened for adding to it.
+struct Folder {
+    collection: Collection,
+    name: String,
+    path: PathBuf,
+    manifest: Manifest,
+    request: TranscodeRequest,
+}
+
 impl Job<'_> {
-    /// Converts every new item of one plan. Returns (converted, already there).
-    async fn convert_plan(&self, mut plan: Plan, outcome: &mut Outcome) -> Result<(u32, u32)> {
+    /// Opens the folder `collection` goes to, creating it when it is new.
+    fn open(&self, mut collection: Collection) -> Result<Folder> {
         if let Some(name) = self.collection {
-            plan.collection.id = format!("custom:{}", name.trim().to_lowercase());
-            plan.collection.title = name.trim().to_owned();
-            plan.collection.author = None;
+            collection.id = format!("custom:{}", name.trim().to_lowercase());
+            collection.title = name.trim().to_owned();
+            collection.author = None;
         }
         let profile = self
             .profile
-            .unwrap_or_else(|| AudioProfile::default_for(plan.collection.source));
-        let request = TranscodeRequest {
-            profile,
-            normalize: self.normalize,
-            split_minutes: self.split_minutes,
-        };
+            .unwrap_or_else(|| AudioProfile::default_for(collection.source));
+        let (name, manifest) = open_folder(self.output, &collection, self.namer)?;
+        Ok(Folder {
+            path: self.output.join(&name),
+            collection,
+            name,
+            manifest,
+            request: TranscodeRequest {
+                profile,
+                normalize: self.normalize,
+                split_minutes: self.split_minutes,
+            },
+        })
+    }
 
-        let (folder, mut manifest) = open_folder(self.output, &plan.collection, self.namer)?;
-        let folder_path = self.output.join(&folder);
-        let pending: Vec<&Item> = plan
-            .items
+    /// Converts every new item of one plan. Returns (converted, already there).
+    async fn convert_plan(&self, plan: Plan, outcome: &mut Outcome) -> Result<(u32, u32)> {
+        let Plan {
+            collection, items, ..
+        } = plan;
+        let mut folder = self.open(collection)?;
+        let pending: Vec<&Item> = items
             .iter()
-            .filter(|item| self.force || !manifest.contains(&item.id))
+            .filter(|item| self.force || !folder.manifest.contains(&item.id))
             .collect();
-        let already = (plan.items.len() - pending.len()) as u32;
+        let already = (items.len() - pending.len()) as u32;
         outcome.succeeded += already;
 
         let brand_new = pending
             .iter()
-            .filter(|item| !manifest.contains(&item.id))
+            .filter(|item| !folder.manifest.contains(&item.id))
             .count() as u32;
-        let total = manifest.last_index() + brand_new;
-        let width = naming::index_width(total);
+        let total = folder.manifest.last_index() + brand_new;
         self.progress.line(format!(
-            "{folder}: {} to convert, {already} already there (profile {profile})",
-            pending.len()
+            "{}: {} to convert, {already} already there (profile {})",
+            folder.name,
+            pending.len(),
+            folder.request.profile
         ));
-        if plan.items.is_empty() {
+        if items.is_empty() {
             self.progress
                 .line("  nothing to convert: the source lists no items".to_owned());
         }
 
-        let newest_before = manifest.newest_published();
+        let newest_before = folder.manifest.newest_published();
         let mut warned_out_of_order = false;
         let mut converted = 0;
         for (position, item) in pending.iter().enumerate() {
             let label = format!("[{}/{}]", position + 1, pending.len());
-            let is_feed = plan.collection.kind == CollectionKind::Feed;
+            let is_feed = folder.collection.kind == CollectionKind::Feed;
             let older_than_existing = matches!((newest_before, item.published), (Some(newest), Some(published)) if published < newest);
             if is_feed
                 && older_than_existing
-                && !manifest.contains(&item.id)
+                && !folder.manifest.contains(&item.id)
                 && !warned_out_of_order
             {
                 warned_out_of_order = true;
@@ -202,76 +224,151 @@ impl Job<'_> {
                         .to_owned(),
                 );
             }
-            let previous = manifest
-                .items
-                .iter()
-                .find(|existing| existing.id == item.id)
-                .cloned();
-            // Number 0 marks an item whose files were removed from the folder:
-            // converted again (--force), it goes to the end.
-            let index = previous
-                .as_ref()
-                .filter(|existing| existing.index > 0)
-                .map_or_else(|| manifest.last_index() + 1, |existing| existing.index);
-
-            self.progress.status(format!("{label} {}", item.title));
-            match self
-                .convert_item(item, &plan, &folder, index, width, total, &request)
-                .await
+            if self
+                .add(&mut folder, item, &label, Some(total), outcome)
+                .await?
             {
-                Ok((files, backend)) => {
-                    if let Some(previous) = previous {
-                        // --force: drop files from the earlier run that were not overwritten.
-                        // The names come from the folder's manifest, a file anyone
-                        // could have edited: only plain file names are followed.
-                        for stale in previous
-                            .files
-                            .iter()
-                            .filter(|file| !files.contains(file) && crate::sync::safe_name(file))
-                        {
-                            let _ = std::fs::remove_file(folder_path.join(stale));
-                        }
-                    }
-                    for file in &files {
-                        self.progress
-                            .line(format!("  {label} ok      {file}  ({backend})"));
-                    }
-                    manifest.record(ManifestItem {
-                        id: item.id.clone(),
-                        index,
-                        title: item.title.clone(),
-                        files,
-                        published: item.published,
-                        source_url: Some(item.source_url().to_owned()),
-                        backend,
-                        converted_at: Some(now_unix()),
-                    });
-                    // Save after every item so an interrupted run resumes where it stopped.
-                    save_manifest(&folder_path, &manifest)?;
-                    converted += 1;
-                    outcome.succeeded += 1;
-                }
-                Err(error) => {
-                    self.progress
-                        .line(format!("  {label} FAILED  {}: {error}", item.title));
-                    outcome.fail(item.title.clone(), error);
-                }
+                converted += 1;
             }
-            self.clear_scratch();
         }
         Ok((converted, already))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Converts the songs of a page that is being recorded (`--tracks`),
+    /// each as soon as it is over, while the recording goes on. Returns
+    /// (converted, already there).
+    async fn convert_tracks(
+        &self,
+        mut tracks: Tracks,
+        url: &str,
+        outcome: &mut Outcome,
+    ) -> Result<(u32, u32)> {
+        // The folder is made when there is a first song to put into it.
+        let mut folder = None;
+        let (mut converted, mut already) = (0u32, 0u32);
+        let mut number = 0u32;
+        while let Some(song) = tracks.next_song() {
+            number += 1;
+            let folder = match &mut folder {
+                Some(folder) => folder,
+                empty => {
+                    let opened = self.open(tracks.collection().clone())?;
+                    self.progress.line(format!(
+                        "{}: every song is added when it is over (profile {})",
+                        opened.name, opened.request.profile
+                    ));
+                    empty.insert(opened)
+                }
+            };
+            if !self.force && folder.manifest.contains(&song.id) {
+                self.progress
+                    .line(format!("  [{number}] already there  {}", song.title));
+                tracks.discard(&song);
+                already += 1;
+                outcome.succeeded += 1;
+                continue;
+            }
+            // How many songs there will be is not known while they play.
+            if self
+                .add(folder, &song, &format!("[{number}]"), None, outcome)
+                .await?
+            {
+                converted += 1;
+            }
+        }
+        match tracks.finish() {
+            Ok(lines) => {
+                for line in lines {
+                    self.progress.line(line);
+                }
+            }
+            // The songs that were complete before it failed are kept.
+            Err(error) => {
+                self.progress.line(format!("FAILED  {url}: {error}"));
+                outcome.fail(url.to_owned(), error);
+            }
+        }
+        Ok((converted, already))
+    }
+
+    /// Converts one item into `folder` and notes it there. Returns whether
+    /// that worked; a failure is noted in `outcome`. `total` is the number
+    /// of items the folder will have, when that is known.
+    async fn add(
+        &self,
+        folder: &mut Folder,
+        item: &Item,
+        label: &str,
+        total: Option<u32>,
+        outcome: &mut Outcome,
+    ) -> Result<bool> {
+        let previous = folder
+            .manifest
+            .items
+            .iter()
+            .find(|existing| existing.id == item.id)
+            .cloned();
+        // Number 0 marks an item whose files were removed from the folder:
+        // converted again (--force), it goes to the end.
+        let index = previous
+            .as_ref()
+            .filter(|existing| existing.index > 0)
+            .map_or_else(
+                || folder.manifest.last_index() + 1,
+                |existing| existing.index,
+            );
+
+        self.progress.status(format!("{label} {}", item.title));
+        let added = match self.convert_item(item, folder, index, total).await {
+            Ok((files, backend)) => {
+                if let Some(previous) = previous {
+                    // --force: drop files from the earlier run that were not overwritten.
+                    // The names come from the folder's manifest, a file anyone
+                    // could have edited: only plain file names are followed.
+                    for stale in previous
+                        .files
+                        .iter()
+                        .filter(|file| !files.contains(file) && crate::sync::safe_name(file))
+                    {
+                        let _ = std::fs::remove_file(folder.path.join(stale));
+                    }
+                }
+                for file in &files {
+                    self.progress
+                        .line(format!("  {label} ok      {file}  ({backend})"));
+                }
+                folder.manifest.record(ManifestItem {
+                    id: item.id.clone(),
+                    index,
+                    title: item.title.clone(),
+                    files,
+                    published: item.published,
+                    source_url: Some(item.source_url().to_owned()),
+                    backend,
+                    converted_at: Some(now_unix()),
+                });
+                // Save after every item so an interrupted run resumes where it stopped.
+                save_manifest(&folder.path, &folder.manifest)?;
+                outcome.succeeded += 1;
+                true
+            }
+            Err(error) => {
+                self.progress
+                    .line(format!("  {label} FAILED  {}: {error}", item.title));
+                outcome.fail(item.title.clone(), error);
+                false
+            }
+        };
+        self.clear_scratch();
+        Ok(added)
+    }
+
     async fn convert_item(
         &self,
         item: &Item,
-        plan: &Plan,
-        folder: &str,
+        folder: &Folder,
         index: u32,
-        width: usize,
-        total: u32,
-        request: &TranscodeRequest,
+        total: Option<u32>,
     ) -> Result<(Vec<String>, BackendKind)> {
         if item.drm == DrmStatus::Protected {
             return Err(Unsupported::Drm(
@@ -280,9 +377,10 @@ impl Job<'_> {
             .into());
         }
         let (media, backend) = self.session.router.acquire(item).await?;
-        let parts = self.transcoder.transcode(&media, request).await?;
+        let parts = self.transcoder.transcode(&media, &folder.request).await?;
         let part_total = parts.len() as u32;
-        let collection = &plan.collection;
+        let collection = &folder.collection;
+        let width = naming::index_width(total.unwrap_or(index).max(index));
         let artist = item
             .author
             .clone()
@@ -301,14 +399,14 @@ impl Job<'_> {
                 artist: Some(artist.clone()),
                 album: Some(collection.title.clone()),
                 track: Some(index),
-                total_tracks: Some(total.max(index)),
+                total_tracks: total.map(|total| total.max(index)),
                 date: item.published_date(),
                 source_url: Some(item.source_url().to_owned()),
                 cover: None,
             };
             let file = self.namer.file(index, width, &item.title, part_of);
             let tag = self.tagger.encode(&tags)?;
-            self.sink.store(folder, &file, &tag, part).await?;
+            self.sink.store(&folder.name, &file, &tag, part).await?;
             files.push(file);
         }
         if files.is_empty() {

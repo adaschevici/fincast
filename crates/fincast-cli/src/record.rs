@@ -328,7 +328,7 @@ impl Recorder {
 }
 
 impl Recorder {
-    /// Whether a page is recorded as it plays on and then cut into songs
+    /// Whether a page is recorded as it plays on, song after song
     /// (`--tracks`), instead of one recording per item.
     pub fn splits_tracks(&self) -> bool {
         self.tracks
@@ -404,22 +404,41 @@ struct Song {
     page: Option<(String, String)>,
 }
 
-/// The plan for the songs of one recorded page: one item per song, in the
-/// order they played. `page` is the plan of the page itself (one item) and
-/// `opened` the address the browser was given.
-fn plan_of_songs(page: &Plan, opened: &str, songs: &[Song], recorded_at: i64) -> Plan {
-    let base = page
-        .items
-        .first()
-        .map_or("Recording", |item| item.title.as_str());
-    let page_url = opened.to_owned();
-    let mut ids: Vec<String> = Vec::new();
-    let mut items = Vec::with_capacity(songs.len());
-    for (number, song) in (1u32..).zip(songs) {
+/// Makes items of the songs of one recorded page, in the order they played.
+#[derive(Debug)]
+struct SongNames {
+    /// What untitled songs are called, with their number.
+    base: String,
+    /// The address the browser was given.
+    opened: String,
+    recorded_at: i64,
+    /// The ids given out so far.
+    ids: Vec<String>,
+}
+
+impl SongNames {
+    /// `page` is the plan of the page itself (one item) and `opened` the
+    /// address the browser was given.
+    fn new(page: &Plan, opened: &str, recorded_at: i64) -> SongNames {
+        SongNames {
+            base: page
+                .items
+                .first()
+                .map_or("Recording", |item| item.title.as_str())
+                .to_owned(),
+            opened: opened.to_owned(),
+            recorded_at,
+            ids: Vec::new(),
+        }
+    }
+
+    /// The item for the next song that played.
+    fn item(&mut self, song: &Song) -> Item {
+        let number = self.ids.len() + 1;
         let known = song.page.as_ref();
         let title = known
             .and_then(|(_, title)| song_title(title))
-            .unwrap_or_else(|| format!("{base} (track {number:02})"));
+            .unwrap_or_else(|| format!("{} (track {number:02})", self.base));
         let (mut id, url) = match known {
             Some((url, _)) => match youtube_video(url) {
                 // The same id a download of that video gets, so that a song
@@ -431,19 +450,19 @@ fn plan_of_songs(page: &Plan, opened: &str, songs: &[Song], recorded_at: i64) ->
                 None => (url.clone(), url.clone()),
             },
             None => (
-                format!("recorded:{recorded_at}:{number}:{page_url}"),
-                page_url.clone(),
+                format!("recorded:{}:{number}:{}", self.recorded_at, self.opened),
+                self.opened.clone(),
             ),
         };
         // A song that came round twice in one recording is kept twice.
         let mut round = 2;
         let first = id.clone();
-        while ids.contains(&id) {
+        while self.ids.contains(&id) {
             id = format!("{first}#{round}");
             round += 1;
         }
-        ids.push(id.clone());
-        items.push(Item {
+        self.ids.push(id.clone());
+        Item {
             id,
             title,
             author: None,
@@ -452,12 +471,62 @@ fn plan_of_songs(page: &Plan, opened: &str, songs: &[Song], recorded_at: i64) ->
             media_url: format!("{RECORDED}{}", song.file.display()),
             page_url: Some(url),
             drm: DrmStatus::Unknown,
-        });
+        }
     }
-    Plan {
-        collection: page.collection.clone(),
-        items,
-        backend: BackendKind::Record,
+}
+
+/// A page that is being recorded song after song (`--tracks`). The songs
+/// come out one by one, each as soon as it is over, while the recording
+/// goes on.
+pub struct Tracks {
+    collection: Collection,
+    names: SongNames,
+    /// Where the songs wait as WAV files.
+    dir: PathBuf,
+    #[cfg(unix)]
+    live: unix::Live,
+}
+
+impl Tracks {
+    /// The collection the songs belong to.
+    pub fn collection(&self) -> &Collection {
+        &self.collection
+    }
+
+    /// Waits until the next song is over and returns it, to be converted
+    /// like any other item. `None` when the recording has ended.
+    pub fn next_song(&mut self) -> Option<Item> {
+        #[cfg(unix)]
+        {
+            let song = self.live.next()?;
+            Some(self.names.item(&song))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = &self.names;
+            None
+        }
+    }
+
+    /// Throws a song away that is not wanted after all.
+    pub fn discard(&self, song: &Item) {
+        if let Some(file) = song.media_url.strip_prefix(RECORDED) {
+            let file = Path::new(file);
+            if file.parent() == Some(self.dir.as_path()) {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+
+    /// Ends the recording if it is still running, and tells how it went:
+    /// the lines to show the user, or why it failed.
+    pub fn finish(self) -> Result<Vec<String>> {
+        #[cfg(unix)]
+        let outcome = self.live.finish();
+        #[cfg(not(unix))]
+        let outcome = Ok(Vec::new());
+        let _ = std::fs::remove_dir_all(&self.dir);
+        outcome
     }
 }
 
@@ -493,16 +562,16 @@ mod unix {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::process::{Child, Command, Stdio};
 
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{Receiver, channel};
+    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
 
     use fincast_capture::record::human;
     use fincast_capture::session::{self, Page};
-    use fincast_capture::tracks::{self, Survey};
-    use fincast_capture::{Mark, Recording, Stage, Stop, Tap, record, record_marked, tone};
+    use fincast_capture::tracks::{self, Cutter};
+    use fincast_capture::{Reach, Recording, Stage, Stop, Tap, record, record_watched, tone};
     use fincast_core::pipeline::MediaData;
 
     use super::*;
@@ -718,20 +787,18 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
             song_title(title)
         }
 
-        /// Stops watching. Returns the changes not collected yet and the
-        /// latest title of every page.
-        fn finish(mut self) -> (Vec<Page>, HashMap<String, String>) {
+        /// What has been seen so far, for looking up titles later.
+        fn seen(&self) -> Arc<Mutex<Seen>> {
+            Arc::clone(&self.seen)
+        }
+
+        /// Stops watching. Returns the changes not collected yet.
+        fn finish(mut self) -> Vec<Page> {
             self.stop.store(true, Ordering::SeqCst);
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
             }
-            let rest = self.changes();
-            let titles = self
-                .seen
-                .lock()
-                .map(|mut seen| std::mem::take(&mut seen.titles))
-                .unwrap_or_default();
-            (rest, titles)
+            self.changes()
         }
     }
 
@@ -748,15 +815,327 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
             )
     }
 
-    /// One page, played and recorded.
-    struct Capture {
-        recording: Recording,
+    /// Firefox has told nothing about the page by the time this much is
+    /// recorded: the songs are told apart by the silence between them.
+    const NO_PAGE_KNOWN: Duration = Duration::from_secs(45);
+
+    /// The main thread's end of a `--tracks` recording.
+    pub(super) struct Live {
+        songs: Option<Receiver<Song>>,
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<Result<Vec<String>>>>,
+    }
+
+    impl Live {
+        /// Waits for the next song. `None` when the recording has ended.
+        pub(super) fn next(&mut self) -> Option<Song> {
+            self.songs.as_ref()?.recv().ok()
+        }
+
+        /// Ends the recording if it is still running and waits for it.
+        pub(super) fn finish(mut self) -> Result<Vec<String>> {
+            self.end().unwrap_or_else(|| Ok(Vec::new()))
+        }
+
+        fn end(&mut self) -> Option<Result<Vec<String>>> {
+            self.stop.store(true, Ordering::SeqCst);
+            self.songs = None;
+            let thread = self.thread.take()?;
+            Some(thread.join().unwrap_or_else(|_| {
+                Err(Error::Tool("the recording stopped unexpectedly".to_owned()))
+            }))
+        }
+    }
+
+    impl Drop for Live {
+        fn drop(&mut self) {
+            // Nobody takes the songs any more: stop playing and recording.
+            let _ = self.end();
+        }
+    }
+
+    /// The songs of a recording in the making: decides where one ends and
+    /// hands each over when it is complete.
+    struct Songs {
+        cutter: Cutter,
+        /// Whether a Firefox profile is watched for the page it shows.
+        watched: bool,
+        /// What the watched profile has shown: the latest title of each page.
+        titles: Option<Arc<Mutex<Seen>>>,
+        /// `--track-gap`.
+        gap: Duration,
+        /// The page of the song that is being recorded, once known.
+        current: Option<Page>,
+        /// Whether songs are told apart by silence, because no page is known.
+        by_silence: bool,
+        /// Pages the tab moved to and where the recording was when that
+        /// became known, until the recording is far enough to judge them.
+        waiting: VecDeque<(Page, u64)>,
+        /// Whether the song being recorded starts at an estimate.
+        estimate: bool,
+        /// Songs handed over so far.
+        count: usize,
+        /// How many of them start at an estimate.
+        estimated: usize,
+        out: Sender<Song>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Songs {
+        /// Called for every round of the recording.
+        fn round(
+            &mut self,
+            reach: &Reach<'_>,
+            watch: Option<&PageWatch>,
+        ) -> fincast_capture::Result<()> {
+            if self.stop.load(Ordering::SeqCst) {
+                return Err(fincast_capture::Error::Tracks(
+                    "the recording was stopped".to_owned(),
+                ));
+            }
+            self.cutter.follow(reach.frames)?;
+            for page in watch.map(PageWatch::changes).unwrap_or_default() {
+                self.waiting.push_back((page, reach.frames));
+            }
+            self.cut(reach.breaks, false)
+        }
+
+        /// Cuts wherever a song is known to have ended. `over` says that
+        /// the recording is complete: nothing is waited for any more.
+        fn cut(&mut self, breaks: &[(u64, Duration)], over: bool) -> fincast_capture::Result<()> {
+            // What becomes known this early was there before the first
+            // sound: the page was opened, then it played.
+            let early = self.cutter.frames_in(session::WRITE_LAG);
+            let ahead = self.cutter.frames_in(tracks::AHEAD);
+            while let Some((_, seen)) = self.waiting.front() {
+                let seen = *seen;
+                // The first page fincast learns of is the one that has been
+                // playing all along, however late Firefox tells.
+                let first = self.current.is_none() || seen <= early;
+                if !first && !over && self.cutter.frames() < seen + ahead {
+                    break;
+                }
+                let Some((page, _)) = self.waiting.pop_front() else {
+                    break;
+                };
+                if !first {
+                    let cut = self.cutter.cut_for_change(seen, session::WRITE_LAG);
+                    // A guess that leaves no room for a song before it is
+                    // no cut: the recording began with this page, and
+                    // Firefox was slow to tell.
+                    let no_room = !cut.at_silence
+                        && self.cutter.start() == 0
+                        && cut.frame < self.cutter.frames_in(tracks::Trim::default().shortest);
+                    if cut.frame > self.cutter.start() && !no_room {
+                        self.close(cut.frame)?;
+                        self.estimate = !cut.at_silence;
+                    }
+                }
+                self.current = Some(page);
+            }
+            if self.current.is_none() {
+                // Nothing tells what is playing (another browser than
+                // Firefox, or a Firefox that keeps it to itself).
+                self.by_silence |= !self.watched
+                    || over
+                    || self.cutter.frames() > self.cutter.frames_in(NO_PAGE_KNOWN);
+                if self.by_silence {
+                    for frame in self.cutter.silence_cuts(self.gap, breaks) {
+                        self.close(frame)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        /// The song that is being recorded ends at `frame`.
+        fn close(&mut self, frame: u64) -> fincast_capture::Result<()> {
+            match self.cutter.cut(frame)? {
+                Some(piece) => self.hand_over(piece),
+                None => Ok(()),
+            }
+        }
+
+        fn hand_over(&mut self, piece: tracks::Piece) -> fincast_capture::Result<()> {
+            let page = self.current.as_ref().map(|page| {
+                let latest = self
+                    .titles
+                    .as_ref()
+                    .and_then(|seen| seen.lock().ok()?.titles.get(&page.url).cloned());
+                (
+                    page.url.clone(),
+                    latest.unwrap_or_else(|| page.title.clone()),
+                )
+            });
+            tracing::info!(
+                "song at {} ({} long): {}",
+                human(piece.starts_at),
+                human(piece.duration),
+                page.as_ref()
+                    .map_or("no page known", |(url, _)| url.as_str())
+            );
+            self.count += 1;
+            self.estimated += usize::from(self.estimate);
+            self.estimate = false;
+            self.out
+                .send(Song {
+                    file: piece.path,
+                    length: piece.duration,
+                    page,
+                })
+                .map_err(|_| {
+                    fincast_capture::Error::Tracks("nobody takes the songs any more".to_owned())
+                })
+        }
+    }
+
+    /// A `--tracks` recording, as its own thread runs it: the sound must be
+    /// taken as it arrives, also while a finished song is being converted.
+    struct LiveRecording {
+        tap: Tap,
+        browser: Child,
+        watch: Option<PageWatch>,
         wav: PathBuf,
-        /// The pages the tab moved to, and where the recording was when
-        /// fincast learned of each. Empty unless the page was watched.
-        pages: Vec<Mark<Page>>,
-        /// The latest title of every page, by address.
-        titles: HashMap<String, String>,
+        settings: Settings,
+        progress: Progress,
+        songs: Songs,
+    }
+
+    impl LiveRecording {
+        /// Records until it is over. Returns what to tell the user at the end.
+        fn run(self) -> Result<Vec<String>> {
+            let LiveRecording {
+                tap,
+                mut browser,
+                watch,
+                wav,
+                settings,
+                progress,
+                mut songs,
+            } = self;
+            let result = record_watched(
+                tap.events(),
+                &wav,
+                &settings,
+                |at| {
+                    progress.status(match at.stage {
+                        Stage::Waiting => format!(
+                            "waiting for the first song ({} of at most {})",
+                            human(at.elapsed),
+                            human(settings.start_timeout)
+                        ),
+                        Stage::Recording => format!(
+                            "recording {} of at most {}  {}",
+                            human(at.recorded),
+                            human(settings.max_length),
+                            watch
+                                .as_ref()
+                                .and_then(PageWatch::now_playing)
+                                .unwrap_or_default()
+                        ),
+                    });
+                },
+                |reach| songs.round(reach, watch.as_ref()),
+            );
+            let said = tap.error_output();
+            tap.stop();
+            let recording = match result {
+                Ok(recording) => recording,
+                Err(error) => {
+                    terminate(&mut browser);
+                    drop(watch.map(PageWatch::finish));
+                    let _ = std::fs::remove_file(&wav);
+                    return Err(recording_error(error, &said));
+                }
+            };
+            progress.line(format!(
+                "  recorded {} ({})",
+                human(recording.duration),
+                stop_reason(recording.stop, settings.silence, false)
+            ));
+            let frames =
+                (recording.duration.as_secs_f64() * f64::from(recording.sample_rate)) as u64;
+            // What becomes known from here on happened at the end.
+            for (_, seen) in &mut songs.waiting {
+                *seen = (*seen).min(frames);
+            }
+            let mut late = Vec::new();
+            // Firefox notes a new page up to `WRITE_LAG` after the fact. When
+            // the length limit ends the recording, a song that began just
+            // before it is only known after that long: without waiting, its
+            // beginning would count as the end of the song before it.
+            if let Some(watch) = &watch
+                && recording.stop == Stop::MaxLength
+                && songs.current.is_some()
+            {
+                let wait = settle_time();
+                let started = std::time::Instant::now();
+                while started.elapsed() < wait && matches!(browser.try_wait(), Ok(None)) {
+                    progress.status(format!(
+                        "the limit is reached; waiting {} s for Firefox to note the last song",
+                        wait.saturating_sub(started.elapsed()).as_secs() + 1
+                    ));
+                    std::thread::sleep(Duration::from_millis(250));
+                    late.extend(watch.changes());
+                }
+            }
+            terminate(&mut browser);
+            late.extend(watch.map(PageWatch::finish).unwrap_or_default());
+            songs
+                .waiting
+                .extend(late.into_iter().map(|page| (page, frames)));
+
+            let rest = (|| {
+                songs.cutter.end(frames)?;
+                songs.cut(&recording.breaks, true)?;
+                songs.cutter.cut(u64::MAX)
+            })();
+            let _ = std::fs::remove_file(&wav);
+            let mut lines = Vec::new();
+            match rest.map_err(|error| recording_error(error, ""))? {
+                // It was cut off in the middle.
+                Some(piece) if recording.stop == Stop::MaxLength && songs.count > 0 => {
+                    let _ = std::fs::remove_file(&piece.path);
+                    lines.push(format!(
+                        "  the song that was playing when the limit was reached is left out ({} \
+                         of it were recorded)",
+                        human(piece.duration)
+                    ));
+                }
+                Some(piece) => songs
+                    .hand_over(piece)
+                    .map_err(|error| recording_error(error, ""))?,
+                None => {}
+            }
+            if songs.count == 0 {
+                return Err(Error::Backend {
+                    backend: BackendKind::Record,
+                    message: "nothing of at least five seconds was recorded".to_owned(),
+                });
+            }
+            let how = if songs.current.is_some() {
+                "cut where the page moved on to the next one; titles from Firefox".to_owned()
+            } else {
+                format!(
+                    "cut at every silence of {} seconds or more (--track-gap); {}",
+                    songs.gap.as_secs_f32(),
+                    if songs.watched {
+                        "Firefox did not show what was playing, so they are numbered"
+                    } else {
+                        "only Firefox shows fincast what is playing, so they are numbered"
+                    }
+                )
+            };
+            lines.push(format!("  {} song(s), {how}", songs.count));
+            if songs.estimated > 0 {
+                lines.push(format!(
+                    "  warning: {} song(s) start without a pause before them; where they were \
+                     cut is an estimate",
+                    songs.estimated
+                ));
+            }
+            Ok(lines)
+        }
     }
 
     impl Recorder {
@@ -792,19 +1171,9 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
             }
         }
 
-        /// Opens `url` in the browser and records what it plays, until
-        /// `settings` say it is over. `ends` finishes the sentence "it
-        /// records until ..." for the user. With `watch`, a Firefox
-        /// profile's session file is read for the pages the tab moves to;
-        /// `status` gets the title of the one in front.
-        fn capture(
-            &self,
-            url: &str,
-            settings: &Settings,
-            ends: &str,
-            watch: bool,
-            status: impl Fn(&fincast_capture::Progress, Option<String>) -> String,
-        ) -> Result<Capture> {
+        /// Opens `url` in a browser of fincast's own and says so. Returns
+        /// the browser and the profile it runs on.
+        fn open(&self, url: &str, ends: &str, watched: bool) -> Result<(Child, PathBuf)> {
             if !(url.starts_with("https://") || url.starts_with("http://")) {
                 return Err(Error::Invalid(format!(
                     "'{url}' is not a page a browser can open"
@@ -812,18 +1181,14 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
             }
             let tool = |error: anyhow::Error| Error::Tool(format!("{error:#}"));
             let (profile, first_of_session) = self.profile()?;
-            self.count.set(self.count.get() + 1);
-            let wav = self
-                .work
-                .join(format!("recording-{:04}.wav", self.count.get()));
-            if watch {
+            if watched {
                 // What an earlier recording in a kept profile left behind
                 // must not be taken for this one's pages.
                 for stale in [session::FILE, "sessionstore.jsonlz4"] {
                     let _ = std::fs::remove_file(profile.join(stale));
                 }
             }
-            let mut browser = launch(&self.browser, &profile, url).map_err(tool)?;
+            let browser = launch(&self.browser, &profile, url).map_err(tool)?;
             self.progress.line(format!(
                 "  playing in {} ({}); {}. If it does not start by itself, press play once. {ends}",
                 self.browser.name,
@@ -841,67 +1206,137 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                     "it is silent on your speakers while it is recorded"
                 },
             ));
-            let watch = watch.then(|| PageWatch::start(&profile, &site_of(url)));
+            Ok((browser, profile))
+        }
 
+        /// Opens `url` in the browser and records what it plays, until
+        /// `settings` say it is over. `ends` finishes the sentence "it
+        /// records until ..." for the user. Returns the recording and its
+        /// WAV file.
+        fn capture(
+            &self,
+            url: &str,
+            settings: &Settings,
+            ends: &str,
+            status: impl Fn(&fincast_capture::Progress) -> String,
+        ) -> Result<(Recording, PathBuf)> {
+            let (mut browser, _) = self.open(url, ends, false)?;
+            self.count.set(self.count.get() + 1);
+            let wav = self
+                .work
+                .join(format!("recording-{:04}.wav", self.count.get()));
             let outcome = match Tap::start(&self.helper, browser.id(), self.listen) {
                 Ok(tap) => {
-                    let result = record_marked(
-                        tap.events(),
-                        &wav,
-                        settings,
-                        |progress| {
-                            let playing = watch.as_ref().and_then(PageWatch::now_playing);
-                            self.progress.status(status(progress, playing));
-                        },
-                        || watch.as_ref().map(PageWatch::changes).unwrap_or_default(),
-                    );
+                    let result = record(tap.events(), &wav, settings, |progress| {
+                        self.progress.status(status(progress));
+                    });
                     let said = tap.error_output();
                     tap.stop();
                     result.map_err(|error| recording_error(error, &said))
                 }
                 Err(error) => Err(recording_error(error, "")),
             };
-            // Firefox notes a new page up to `WRITE_LAG` after the fact. When
-            // the length limit ends the recording, a song that began just
-            // before it is only known after that long: without waiting, its
-            // beginning would count as the end of the song before it.
-            let mut late = Vec::new();
-            if let (Some(watch), Ok((recording, pages))) = (&watch, &outcome)
-                && recording.stop == Stop::MaxLength
-                && !pages.is_empty()
-            {
-                let wait = settle_time();
-                let started = std::time::Instant::now();
-                while started.elapsed() < wait && matches!(browser.try_wait(), Ok(None)) {
-                    self.progress.status(format!(
-                        "the limit is reached; waiting {} s for Firefox to note the last song",
-                        wait.saturating_sub(started.elapsed()).as_secs() + 1
-                    ));
-                    std::thread::sleep(Duration::from_millis(250));
-                    late.extend(watch.changes());
-                }
-            }
             terminate(&mut browser);
-            let (rest, titles) = watch.map(PageWatch::finish).unwrap_or_default();
-            late.extend(rest);
+            Ok((outcome?, wav))
+        }
 
-            let (recording, mut pages) = outcome?;
-            // What became known after the recording ended happened at its end.
-            let frames =
-                (recording.duration.as_secs_f64() * f64::from(recording.sample_rate)) as u64;
-            pages.extend(late.into_iter().map(|value| Mark {
-                frame: frames,
-                value,
-            }));
-            Ok(Capture {
-                recording,
-                wav,
-                pages,
-                titles,
+        /// `--tracks`: opens the one page of `page` and starts recording
+        /// what it plays, song after song, until it stops. The songs come
+        /// out of the returned [`Tracks`] one by one, each as soon as it is
+        /// over.
+        ///
+        /// Where a song ends is read from the pauses between songs and, in
+        /// Firefox, from the profile's session file, which also has the
+        /// titles (`fincast_capture::session`).
+        pub fn start_tracks(&self, page: &Plan, given: &str) -> Result<Tracks> {
+            let Some(item) = page.items.first() else {
+                return Err(Error::Invalid("there is no page to record".to_owned()));
+            };
+            // The link as the user gave it: the tidied one in the plan names
+            // a single video and would not play the mix it belongs to.
+            let given = given.trim();
+            let url = if (given.starts_with("https://") || given.starts_with("http://"))
+                && site_of(given) == site_of(item.source_url())
+            {
+                given
+            } else {
+                item.source_url()
+            };
+            let tool = |error: anyhow::Error| Error::Tool(format!("{error:#}"));
+            let firefox = self.browser.family == Family::Firefox;
+            let ends = format!(
+                "Every song becomes an MP3 as soon as it is over. It records until the page is \
+                 silent for {} seconds, {} have passed (--max-minutes) or you quit that browser.",
+                self.settings.silence.as_secs(),
+                human(self.settings.max_length),
+            );
+            let (mut browser, profile) = self.open(url, &ends, firefox)?;
+            self.count.set(self.count.get() + 1);
+            // The recording stays in the songs' folder: the scratch
+            // directory itself is cleared after every converted song.
+            let dir = self
+                .work
+                .join(format!("{TRACKS_PREFIX}{:04}", self.count.get()));
+            if let Err(error) = private_dir(&dir) {
+                terminate(&mut browser);
+                return Err(tool(error));
+            }
+            let wav = dir.join("recording.wav");
+            let watch = firefox.then(|| PageWatch::start(&profile, &site_of(url)));
+            let tap = match Tap::start(&self.helper, browser.id(), self.listen) {
+                Ok(tap) => tap,
+                Err(error) => {
+                    terminate(&mut browser);
+                    drop(watch.map(PageWatch::finish));
+                    return Err(recording_error(error, ""));
+                }
+            };
+            let (out, songs) = channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let recording = LiveRecording {
+                tap,
+                browser,
+                wav: wav.clone(),
+                settings: self.settings.clone(),
+                progress: self.progress.clone(),
+                songs: Songs {
+                    cutter: Cutter::new(
+                        &wav,
+                        &dir,
+                        self.settings.threshold,
+                        tracks::Trim::default(),
+                    ),
+                    watched: watch.is_some(),
+                    titles: watch.as_ref().map(PageWatch::seen),
+                    gap: self.track_gap,
+                    current: None,
+                    by_silence: false,
+                    waiting: VecDeque::new(),
+                    estimate: false,
+                    count: 0,
+                    estimated: 0,
+                    out,
+                    stop: Arc::clone(&stop),
+                },
+                watch,
+            };
+            let thread = std::thread::Builder::new()
+                .name("fincast-tracks".to_owned())
+                .spawn(move || recording.run())
+                .map_err(|err| Error::Tool(format!("could not start recording: {err}")))?;
+            Ok(Tracks {
+                collection: page.collection.clone(),
+                names: SongNames::new(page, url, crate::context::now_unix()),
+                dir,
+                live: Live {
+                    songs: Some(songs),
+                    stop,
+                    thread: Some(thread),
+                },
             })
         }
 
-        /// Hands over a song that `record_tracks` cut out earlier.
+        /// Hands over a song that a `--tracks` recording cut out.
         fn recorded(&self, file: &Path) -> Result<Media> {
             // The name comes from an item this run made itself; all the
             // same, only files of this run's scratch directory are taken.
@@ -928,176 +1363,6 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                 format: Some("wav".to_owned()),
             })
         }
-
-        /// `--tracks`: plays the one page of `page` until it stops, and
-        /// cuts the recording into its songs. Returns the plan of the songs,
-        /// one item each, to convert like any other plan.
-        ///
-        /// Where a song ends is read from the pauses between songs and, in
-        /// Firefox, from the profile's session file, which also has the
-        /// titles (`fincast_capture::session`).
-        pub fn record_tracks(&self, page: &Plan, given: &str) -> Result<Plan> {
-            let Some(item) = page.items.first() else {
-                return Err(Error::Invalid("there is no page to record".to_owned()));
-            };
-            // The link as the user gave it: the tidied one in the plan names
-            // a single video and would not play the mix it belongs to.
-            let given = given.trim();
-            let url = if (given.starts_with("https://") || given.starts_with("http://"))
-                && site_of(given) == site_of(item.source_url())
-            {
-                given
-            } else {
-                item.source_url()
-            };
-            let tool = |error: anyhow::Error| Error::Tool(format!("{error:#}"));
-            let capture_error = |error: fincast_capture::Error| recording_error(error, "");
-            let firefox = self.browser.family == Family::Firefox;
-            let ends = format!(
-                "It records song after song until the page is silent for {} seconds, {} have \
-                 passed (--max-minutes) or you close that window.",
-                self.settings.silence.as_secs(),
-                human(self.settings.max_length),
-            );
-            let capture = self.capture(
-                url,
-                &self.settings,
-                &ends,
-                firefox,
-                |progress, playing| match progress.stage {
-                    Stage::Waiting => format!(
-                        "waiting for the first song ({} of at most {})",
-                        human(progress.elapsed),
-                        human(self.settings.start_timeout)
-                    ),
-                    Stage::Recording => format!(
-                        "recording {} of at most {}  {}",
-                        human(progress.recorded),
-                        human(self.settings.max_length),
-                        playing.unwrap_or_default()
-                    ),
-                },
-            )?;
-            let Capture {
-                recording,
-                wav,
-                pages,
-                titles,
-            } = capture;
-            self.progress.line(format!(
-                "  recorded {} ({})",
-                human(recording.duration),
-                stop_reason(recording.stop, self.settings.silence, false)
-            ));
-
-            self.progress
-                .status("cutting the recording into songs".to_owned());
-            let survey = Survey::of(&wav, self.settings.threshold).map_err(capture_error)?;
-            let silences = survey.silences();
-            let by_page = !pages.is_empty();
-            let cuts = if by_page {
-                // A change that became known this early happened before the
-                // first sound: the page was opened, then it played.
-                let early = survey.frames_in(session::WRITE_LAG);
-                let mut started = false;
-                let seen: Vec<u64> = pages
-                    .iter()
-                    .map(|mark| {
-                        started |= mark.frame > early;
-                        if started { mark.frame } else { 0 }
-                    })
-                    .collect();
-                tracks::cuts_for_changes(&seen, &silences, &survey, session::WRITE_LAG)
-            } else {
-                tracks::cuts_at_silences(&silences, &recording.breaks, self.track_gap, &survey)
-            };
-            let dir = self
-                .work
-                .join(format!("{TRACKS_PREFIX}{:04}", self.count.get()));
-            private_dir(&dir).map_err(tool)?;
-            let frames: Vec<u64> = cuts.iter().map(|cut| cut.frame).collect();
-            let mut pieces = tracks::split(&wav, &survey, &frames, &dir, &tracks::Trim::default())
-                .map_err(capture_error)?;
-            let _ = std::fs::remove_file(&wav);
-
-            if recording.stop == Stop::MaxLength && pieces.len() > 1 {
-                // It was cut off in the middle.
-                if let Some(last) = pieces.pop() {
-                    let _ = std::fs::remove_file(&last.path);
-                    self.progress.line(format!(
-                        "  the song that was playing when the limit was reached is left out ({} \
-                         of it were recorded)",
-                        human(last.duration)
-                    ));
-                }
-            }
-            if pieces.is_empty() {
-                return Err(Error::Backend {
-                    backend: BackendKind::Record,
-                    message: "nothing of at least five seconds was recorded".to_owned(),
-                });
-            }
-
-            let songs: Vec<Song> = pieces
-                .iter()
-                .map(|piece| Song {
-                    file: piece.path.clone(),
-                    length: piece.duration,
-                    // Part 0 is what played before the first known page.
-                    page: piece
-                        .part
-                        .checked_sub(1)
-                        .and_then(|index| pages.get(index))
-                        .filter(|_| by_page)
-                        .map(|mark| {
-                            let title = titles
-                                .get(&mark.value.url)
-                                .unwrap_or(&mark.value.title)
-                                .clone();
-                            (mark.value.url.clone(), title)
-                        }),
-                })
-                .collect();
-            let how = if by_page {
-                "cut where the page moved on to the next one; titles from Firefox".to_owned()
-            } else {
-                format!(
-                    "cut at every silence of {} seconds or more (--track-gap); {}",
-                    self.track_gap.as_secs_f32(),
-                    if firefox {
-                        "Firefox did not show what was playing, so they are numbered"
-                    } else {
-                        "only Firefox shows fincast what is playing, so they are numbered"
-                    }
-                )
-            };
-            self.progress
-                .line(format!("  {} song(s), {how}", songs.len()));
-            if by_page {
-                let guessed = pieces
-                    .iter()
-                    .filter_map(|piece| piece.part.checked_sub(1).and_then(|index| cuts.get(index)))
-                    .filter(|cut| !cut.at_silence && cut.frame > 0)
-                    .count();
-                if guessed > 0 {
-                    self.progress.line(format!(
-                        "  warning: {guessed} song(s) start without a pause before them; where \
-                         they were cut is an estimate"
-                    ));
-                }
-            }
-            for (piece, song) in pieces.iter().zip(&songs) {
-                tracing::info!(
-                    "song at {} ({} long): {}",
-                    human(piece.starts_at),
-                    human(piece.duration),
-                    song.page
-                        .as_ref()
-                        .map_or("no page known", |(url, _)| url.as_str())
-                );
-            }
-            Ok(plan_of_songs(page, url, &songs, crate::context::now_unix()))
-        }
     }
 
     #[async_trait(?Send)]
@@ -1120,12 +1385,11 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                     at_video_length = true;
                 }
             }
-            let capture = self.capture(
+            let (recording, wav) = self.capture(
                 item.source_url(),
                 &settings,
                 "Closing that window ends the recording early.",
-                false,
-                |progress, _| match progress.stage {
+                |progress| match progress.stage {
                     Stage::Waiting => format!(
                         "waiting for the video to start ({} of at most {})",
                         human(progress.elapsed),
@@ -1142,7 +1406,6 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                     },
                 },
             )?;
-            let recording = capture.recording;
             self.progress.line(format!(
                 "  recorded {} ({})",
                 human(recording.duration),
@@ -1159,7 +1422,7 @@ user_pref("browser.sessionstore.max_resumed_crashes", 0);
                 ));
             }
             Ok(Media {
-                data: MediaData::Stored(capture.wav.to_string_lossy().into_owned()),
+                data: MediaData::Stored(wav.to_string_lossy().into_owned()),
                 format: Some("wav".to_owned()),
             })
         }
@@ -1238,8 +1501,9 @@ impl Acquirer for Recorder {
 
 #[cfg(not(unix))]
 impl Recorder {
-    pub fn record_tracks(&self, page: &Plan, given: &str) -> Result<Plan> {
-        let _ = (self.track_gap, plan_of_songs, page, given, TRACKS_PREFIX);
+    pub fn start_tracks(&self, page: &Plan, given: &str) -> Result<Tracks> {
+        let _ = (self.track_gap, page, given, TRACKS_PREFIX);
+        let _ = (SongNames::new, SongNames::item);
         Err(Error::Tool(
             "recording is only available on macOS".to_owned(),
         ))
@@ -1399,11 +1663,9 @@ mod tests {
                 Some(("https://www.youtube.com/feed/library", "Library - YouTube")),
             ),
         ];
-        let plan = plan_of_songs(&page, opened, &songs, 1_800_000_000);
-        assert_eq!(plan.collection, page.collection);
-        assert_eq!(plan.backend, BackendKind::Record);
-        let seen: Vec<(&str, &str, &str)> = plan
-            .items
+        let mut names = SongNames::new(&page, opened, 1_800_000_000);
+        let items: Vec<Item> = songs.iter().map(|song| names.item(song)).collect();
+        let seen: Vec<(&str, &str, &str)> = items
             .iter()
             .map(|item| (item.id.as_str(), item.title.as_str(), item.source_url()))
             .collect();
@@ -1438,10 +1700,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            plan.items[1].media_url,
+            items[1].media_url,
             "fincast-recorded:/scratch/tracks-0001/piece-0002.wav"
         );
-        assert_eq!(plan.items[1].duration_secs, Some(200.0));
+        assert_eq!(items[1].duration_secs, Some(200.0));
+        assert_eq!(items[1].drm, DrmStatus::Unknown);
     }
 
     #[test]

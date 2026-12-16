@@ -101,13 +101,15 @@ pub struct Recording {
     pub breaks: Vec<(u64, Duration)>,
 }
 
-/// A point in a recording that the caller asked to remember.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Mark<M> {
-    /// How many frames the recording had when the mark was made.
-    pub frame: u64,
-    /// What the caller wanted to remember.
-    pub value: M,
+/// How far a recording has come: what [`record_watched`] tells its watcher.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reach<'a> {
+    /// Frames in the file so far, all of them readable from the file. 0
+    /// while nothing audible has arrived (the file may not exist yet).
+    pub frames: u64,
+    /// Places where the sound source delivered nothing for a while, so far:
+    /// see [`Recording::breaks`].
+    pub breaks: &'a [(u64, Duration)],
 }
 
 /// A pause in delivery of at least this long is noted in
@@ -152,6 +154,14 @@ impl Gate {
     /// Frames in the file so far.
     fn frames(&self) -> u64 {
         self.wav.as_ref().map_or(0, WavWriter::frames)
+    }
+
+    /// Makes everything recorded so far readable from the file.
+    fn flush(&mut self) -> Result<()> {
+        match &mut self.wav {
+            Some(wav) => wav.flush(),
+            None => Ok(()),
+        }
     }
 
     fn frames_in(&self, time: Duration, format: Format) -> u64 {
@@ -347,24 +357,27 @@ pub fn record(
     settings: &Settings,
     on_progress: impl FnMut(&Progress),
 ) -> Result<Recording> {
-    record_marked(events, path, settings, on_progress, Vec::<()>::new)
-        .map(|(recording, _)| recording)
+    record_watched(events, path, settings, on_progress, |_| Ok(()))
 }
 
-/// Like [`record`], and remembers where the recording was whenever `poll`
-/// returns something. `poll` is called for every message and at least four
-/// times a second, so it must not wait for anything.
-pub fn record_marked<M>(
+/// Like [`record`], and tells `watch` how far the recording is, for every
+/// message and at least four times a second. What `watch` is told about can
+/// be read from the file right away, so that a long recording can be used
+/// while it is still being made. `watch` must not wait for anything: the
+/// sound keeps arriving. An error it returns ends the recording.
+///
+/// The finished recording can be a little shorter than what `watch` was
+/// last told: the silence at its end is taken off.
+pub fn record_watched(
     events: &Receiver<Event>,
     path: &Path,
     settings: &Settings,
     mut on_progress: impl FnMut(&Progress),
-    mut poll: impl FnMut() -> Vec<M>,
-) -> Result<(Recording, Vec<Mark<M>>)> {
+    mut watch: impl FnMut(&Reach<'_>) -> Result<()>,
+) -> Result<Recording> {
     let started = Instant::now();
     let mut gate = Gate::new(path, settings);
     let mut reported = Duration::ZERO;
-    let mut marks: Vec<Mark<M>> = Vec::new();
     let stop = loop {
         let stop = match events.recv_timeout(Duration::from_millis(250)) {
             Ok(Event::Message(message)) => gate.on_message(message, started.elapsed())?,
@@ -379,20 +392,17 @@ pub fn record_marked<M>(
         if let Some(stop) = gate.on_tick(now)? {
             break stop;
         }
-        let frame = gate.frames();
-        marks.extend(poll().into_iter().map(|value| Mark { frame, value }));
+        gate.flush()?;
+        watch(&Reach {
+            frames: gate.frames(),
+            breaks: &gate.breaks,
+        })?;
         if now.saturating_sub(reported) >= Duration::from_millis(500) {
             reported = now;
             on_progress(&gate.progress(now));
         }
     };
-    let recording = gate.finish(stop)?;
-    // The end of the file is cut back to the last sound.
-    let frames = (recording.duration.as_secs_f64() * f64::from(recording.sample_rate)) as u64;
-    for mark in &mut marks {
-        mark.frame = mark.frame.min(frames);
-    }
-    Ok((recording, marks))
+    gate.finish(stop)
 }
 
 #[cfg(test)]
@@ -621,39 +631,53 @@ mod tests {
     }
 
     #[test]
-    fn marks_remember_where_the_recording_was() {
+    fn a_watcher_can_read_what_was_recorded_so_far() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.wav");
         let (sender, receiver) = channel();
         for message in [format(), sound(2.0), sound(1.0), silence(6.0), sound(1.0)] {
             sender.send(Event::Message(message)).unwrap();
         }
-        let mut calls = 0;
-        let (recording, marks) = record_marked(
+        let mut reached = Vec::new();
+        let recording = record_watched(
             &receiver,
             &path,
             &settings(),
             |_| {},
-            || {
-                calls += 1;
-                match calls {
-                    1 => vec!["before any sound"],
-                    3 => vec!["after three seconds", "and another"],
-                    _ => Vec::new(),
-                }
+            |reach| {
+                let in_file = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+                reached.push((reach.frames, in_file));
+                Ok(())
             },
         )
         .unwrap();
         assert_eq!(recording.stop, Stop::Silence);
-        let at: Vec<(u64, &str)> = marks.iter().map(|mark| (mark.frame, mark.value)).collect();
+        let rate = u64::from(RATE);
+        // Before any sound, after two seconds, after three. The message
+        // that ended the recording is not reported.
         assert_eq!(
-            at,
+            reached,
             [
-                (0, "before any sound"),
-                (u64::from(RATE) * 3, "after three seconds"),
-                (u64::from(RATE) * 3, "and another"),
+                (0, 0),
+                (rate * 2, 44 + rate * 2 * 4),
+                (rate * 3, 44 + rate * 3 * 4)
             ]
         );
+
+        // A watcher that fails ends the recording.
+        let (sender, receiver) = channel();
+        for message in [format(), sound(1.0)] {
+            sender.send(Event::Message(message)).unwrap();
+        }
+        let error = record_watched(
+            &receiver,
+            &path,
+            &settings(),
+            |_| {},
+            |_| Err(Error::Tracks("no room".to_owned())),
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::Tracks(_)), "{error}");
         drop(sender);
     }
 

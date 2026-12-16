@@ -208,9 +208,10 @@ pub struct RecordArgs {
     pub keep_profile: bool,
 
     /// Recording: the page plays one song after another (a mix, a playlist
-    /// left running). Record until it stops and make one file per song. In
-    /// Firefox the songs get their titles; in other browsers they are
-    /// numbered and cut at the silence between songs.
+    /// left running). Record until it stops and make one file per song,
+    /// each as soon as the song is over. In Firefox the songs get their
+    /// titles; in other browsers they are numbered and cut at the silence
+    /// between songs.
     #[arg(long)]
     pub tracks: bool,
 

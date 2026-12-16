@@ -196,6 +196,11 @@ impl Sandbox {
     }
 }
 
+fn write_messages(file: &Path, messages: &[Message]) {
+    let bytes: Vec<u8> = messages.iter().flat_map(Message::encode).collect();
+    std::fs::write(file, bytes).unwrap();
+}
+
 fn seconds_of(file: &Path) -> f64 {
     let output = Command::new("ffprobe")
         .args([
@@ -867,7 +872,10 @@ fn a_page_that_plays_on_is_cut_into_numbered_songs() {
     assert_exit(&output, 0);
     let stderr = text(&output.stderr);
     assert!(
-        stderr.contains("It records song after song until the page is silent for 2 seconds"),
+        stderr.contains(
+            "Every song becomes an MP3 as soon as it is over. It records until the page is \
+             silent for 2 seconds"
+        ),
         "{stderr}"
     );
     assert!(
@@ -1000,12 +1008,23 @@ fn session_after(songs: usize) -> Vec<u8> {
             "Third Song - YouTube",
         ),
     ];
-    let entries: Vec<String> = pages[..songs]
+    let shown: Vec<(&str, &str)> = pages[..songs]
+        .iter()
+        .map(|(url, title)| (url.as_str(), *title))
+        .collect();
+    session_of(&shown)
+}
+
+/// The session file of a tab that went through `pages` (address and title)
+/// and shows the last of them.
+fn session_of(pages: &[(&str, &str)]) -> Vec<u8> {
+    let entries: Vec<String> = pages
         .iter()
         .map(|(url, title)| format!(r#"{{"url":"{url}","title":"{title}"}}"#))
         .collect();
     mozlz4(&format!(
-        r#"{{"windows":[{{"selected":1,"tabs":[{{"index":{songs},"entries":[{}]}}]}}]}}"#,
+        r#"{{"windows":[{{"selected":1,"tabs":[{{"index":{},"entries":[{}]}}]}}]}}"#,
+        pages.len(),
         entries.join(",")
     ))
 }
@@ -1083,6 +1102,10 @@ fn in_firefox_the_songs_of_a_mix_get_their_titles() {
         "{stderr}"
     );
     assert!(!stderr.contains("is an estimate"), "{stderr}");
+    // The first song was an MP3 while the third was still playing.
+    let first = stderr.find("[1] ok      001 - First Song.mp3");
+    let over = stderr.find("  recorded 0:");
+    assert!(first.is_some() && first < over, "{stderr}");
 
     let folder = sandbox.out().join("01 Morning mix");
     let songs = [
@@ -1118,6 +1141,307 @@ fn in_firefox_the_songs_of_a_mix_get_their_titles() {
         "{prefs}"
     );
     assert_eq!(sandbox.read("ytdlp.log"), "", "yt-dlp was not run");
+
+    // Recorded again, the same songs are recognised and not added twice.
+    let again = sandbox
+        .command("youtube-video.json")
+        .env("FAKE_SESSIONS", sandbox.path("sessions"))
+        .args(["record", MIX, "--tracks", "--silence", "2", "-o"])
+        .arg(sandbox.out())
+        .args(["--collection", "Morning mix", "--browser"])
+        .arg(sandbox.path("firefox"))
+        .output()
+        .unwrap();
+    assert_exit(&again, 0);
+    let stderr = text(&again.stderr);
+    assert!(
+        stderr.contains("[2] already there  Second: Song?"),
+        "{stderr}"
+    );
+    assert!(
+        text(&again.stdout).contains("Converted 0, already there 3, failed 0"),
+        "{}",
+        text(&again.stdout)
+    );
+    let mp3s = std::fs::read_dir(&folder)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".mp3"))
+        .count();
+    assert_eq!(mp3s, 3);
+}
+
+#[test]
+fn a_page_shown_before_the_first_song_is_not_a_song() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    // The site asks a question first. Firefox notes the page of the first
+    // song only when twenty seconds of it are recorded: that is not the
+    // start of a second song.
+    let sandbox = Sandbox::new(&[]);
+    let parts: [Vec<Message>; 3] = [
+        vec![format(), silence(0.5), tone(20.0)],
+        vec![tone(5.0), silence(1.2), tone(3.0)],
+        vec![tone(6.0), silence(4.0)],
+    ];
+    let mut script = "#!/bin/sh\n".to_owned();
+    for (number, part) in parts.iter().enumerate() {
+        let file = sandbox.path(&format!("part-{number}.bin"));
+        write_messages(&file, part);
+        script.push_str(&format!(
+            "sleep {}\ncat '{}'\n",
+            if number == 0 { 1 } else { 2 },
+            file.display()
+        ));
+    }
+    script.push_str("cat > /dev/null\n");
+    executable(&sandbox.path("audiotap"), &script);
+    let pages = [
+        (
+            "https://consent.youtube.com/m?continue=fixture",
+            "Before you continue to YouTube",
+        ),
+        (MIX, "First Song - YouTube"),
+        (
+            "https://www.youtube.com/watch?v=fixtureVid2&list=RDfixtureVid1&index=2",
+            "Second Song - YouTube",
+        ),
+    ];
+    std::fs::create_dir_all(sandbox.path("sessions")).unwrap();
+    for shown in 1..=3 {
+        std::fs::write(
+            sandbox.path(&format!("sessions/{shown}")),
+            session_of(&pages[..shown]),
+        )
+        .unwrap();
+    }
+    executable(&sandbox.path("firefox"), FAKE_FIREFOX_WITH_SESSION);
+    let output = sandbox
+        .command("youtube-video.json")
+        .env("FAKE_SESSIONS", sandbox.path("sessions"))
+        .args(["record", MIX, "--tracks", "--silence", "2", "-o"])
+        .arg(sandbox.out())
+        .arg("--browser")
+        .arg(sandbox.path("firefox"))
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("2 song(s), cut where the page moved on"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("is an estimate"), "{stderr}");
+    let folder = sandbox.out().join("01 YouTube");
+    for (name, expected) in [
+        ("001 - First Song.mp3", 25.7),
+        ("002 - Second Song.mp3", 9.7),
+    ] {
+        let file = folder.join(name);
+        assert!(file.is_file(), "{name}: {stderr}");
+        let seconds = seconds_of(&file);
+        assert!((seconds - expected).abs() < 0.3, "{name}: {seconds}");
+    }
+}
+
+/// A recorder stand-in for a mix that plays in real time: two songs arrive,
+/// then the third keeps playing until `$FAKE_WAIT_FOR` exists (for twenty
+/// seconds at most), and what it does after that is `then`.
+fn playing_until_the_second_song_is_filed(sandbox: &Sandbox, then: &str) {
+    let write = |name: &str, messages: &[Message]| {
+        write_messages(&sandbox.path(name), messages);
+    };
+    write(
+        "two-songs.bin",
+        &[
+            format(),
+            silence(0.5),
+            tone(6.0),
+            silence(1.5),
+            tone(7.0),
+            silence(1.5),
+        ],
+    );
+    write("a-moment.bin", &[tone(0.2)]);
+    let dir = sandbox.dir.path().display();
+    executable(
+        &sandbox.path("audiotap"),
+        &format!(
+            "#!/bin/sh\ncat '{dir}/two-songs.bin'\nn=0\n\
+             while [ ! -f \"$FAKE_WAIT_FOR\" ] && [ $n -lt 100 ]; do\n  \
+             cat '{dir}/a-moment.bin'; sleep 0.2; n=$((n+1))\ndone\n\
+             [ -f \"$FAKE_WAIT_FOR\" ] && echo yes > '{dir}/filed-while-playing'\n{then}\n"
+        ),
+    );
+    executable(&sandbox.path("chrome"), FAKE_CHROMIUM);
+}
+
+#[test]
+fn every_song_is_an_mp3_as_soon_as_it_is_over() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    let sandbox = Sandbox::new(&[]);
+    write_messages(&sandbox.path("the-end.bin"), &[tone(6.0), silence(21.0)]);
+    playing_until_the_second_song_is_filed(
+        &sandbox,
+        &format!(
+            "cat '{}'\ncat > /dev/null",
+            sandbox.path("the-end.bin").display()
+        ),
+    );
+    let folder = sandbox.out().join("01 YouTube");
+    let output = sandbox
+        .command("youtube-video.json")
+        .env(
+            "FAKE_WAIT_FOR",
+            folder.join("002 - Morning mix (track 02).mp3"),
+        )
+        .args(["record", MIX, "--tracks", "--title", "Morning mix"])
+        .args(["--silence", "20", "-o"])
+        .arg(sandbox.out())
+        .arg("--browser")
+        .arg(sandbox.path("chrome"))
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert_eq!(
+        sandbox.read("filed-while-playing").trim(),
+        "yes",
+        "the second song was in the folder while the third was playing: {stderr}"
+    );
+    // In that order: two songs filed, the recording over, the third filed.
+    let at = |what: &str| {
+        stderr
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {stderr}"))
+    };
+    let second = at("[2] ok      002 - Morning mix (track 02).mp3");
+    let over = at("  recorded 0:");
+    let third = at("[3] ok      003 - Morning mix (track 03).mp3");
+    assert!(second < over && over < third, "{stderr}");
+    assert!(
+        stderr.contains(
+            "3 song(s), cut at every silence of 1 seconds or more (--track-gap); only Firefox \
+             shows fincast what is playing, so they are numbered"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("01 YouTube: every song is added when it is over (profile music)"),
+        "{stderr}"
+    );
+    for (name, expected) in [
+        ("001 - Morning mix (track 01).mp3", 6.7),
+        ("002 - Morning mix (track 02).mp3", 7.7),
+    ] {
+        let seconds = seconds_of(&folder.join(name));
+        assert!((seconds - expected).abs() < 0.3, "{name}: {seconds}");
+    }
+    let third = seconds_of(&folder.join("003 - Morning mix (track 03).mp3"));
+    assert!(
+        third > 6.5,
+        "what played while waiting, and six seconds: {third}"
+    );
+    // Without a known number of songs, the tag has the song's number alone.
+    use id3::TagLike;
+    let tag = id3::Tag::read_from_path(folder.join("002 - Morning mix (track 02).mp3")).unwrap();
+    assert_eq!((tag.track(), tag.total_tracks()), (Some(2), None));
+    // Nothing of the recording is left in the scratch folder's place.
+    assert_eq!(sandbox.read("ytdlp.log"), "", "yt-dlp was not run");
+}
+
+#[test]
+fn a_recording_that_breaks_off_keeps_the_songs_that_were_over() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    // The recorder dies in the middle of the third song.
+    let sandbox = Sandbox::new(&[]);
+    playing_until_the_second_song_is_filed(&sandbox, "exit 3");
+    let folder = sandbox.out().join("01 YouTube");
+    let output = sandbox
+        .command("youtube-video.json")
+        .env(
+            "FAKE_WAIT_FOR",
+            folder.join("002 - Morning mix (track 02).mp3"),
+        )
+        .args(["record", MIX, "--tracks", "--title", "Morning mix"])
+        .args(["--silence", "20", "-o"])
+        .arg(sandbox.out())
+        .arg("--browser")
+        .arg(sandbox.path("chrome"))
+        .output()
+        .unwrap();
+    assert_exit(&output, 2);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("the recorder stopped unexpectedly after 0:"),
+        "{stderr}"
+    );
+    assert!(
+        text(&output.stdout).contains("Converted 2, already there 0, failed 1"),
+        "{}",
+        text(&output.stdout)
+    );
+    let manifest = std::fs::read_to_string(folder.join(".fincast.json")).unwrap();
+    assert_eq!(manifest.matches("\"backend\": \"record\"").count(), 2);
+    for name in [
+        "001 - Morning mix (track 01).mp3",
+        "002 - Morning mix (track 02).mp3",
+    ] {
+        assert!(folder.join(name).is_file(), "{name}: {stderr}");
+    }
+    assert!(!folder.join("003 - Morning mix (track 03).mp3").exists());
+}
+
+#[test]
+fn a_run_that_is_killed_keeps_the_songs_that_were_over() {
+    if !ffmpeg_ready() {
+        return;
+    }
+    // Ctrl-C while the third song plays: the recorder stand-in ends fincast
+    // itself once the second song is in the folder.
+    let sandbox = Sandbox::new(&[]);
+    playing_until_the_second_song_is_filed(&sandbox, "kill -KILL $PPID\nsleep 1");
+    executable(
+        &sandbox.path("chrome"),
+        "#!/bin/sh\necho $$ > \"$FAKE_BROWSER_LOG.pid\"\ntrap 'exit 0' TERM\n\
+         while :; do sleep 0.1; done\n",
+    );
+    let folder = sandbox.out().join("01 YouTube");
+    let output = sandbox
+        .command("youtube-video.json")
+        .env(
+            "FAKE_WAIT_FOR",
+            folder.join("002 - Morning mix (track 02).mp3"),
+        )
+        .args(["record", MIX, "--tracks", "--title", "Morning mix"])
+        .args(["--silence", "20", "-o"])
+        .arg(sandbox.out())
+        .arg("--browser")
+        .arg(sandbox.path("chrome"))
+        .output()
+        .unwrap();
+    // The browser stand-in outlives a fincast that could not tidy up.
+    let browser = sandbox.read("browser.pid");
+    let _ = Command::new("kill").arg(browser.trim()).status();
+    assert_eq!(output.status.code(), None, "it was killed");
+    let manifest = std::fs::read_to_string(folder.join(".fincast.json")).unwrap();
+    assert_eq!(
+        manifest.matches("\"backend\": \"record\"").count(),
+        2,
+        "{manifest}"
+    );
+    for (name, expected) in [
+        ("001 - Morning mix (track 01).mp3", 6.7),
+        ("002 - Morning mix (track 02).mp3", 7.7),
+    ] {
+        let seconds = seconds_of(&folder.join(name));
+        assert!((seconds - expected).abs() < 0.3, "{name}: {seconds}");
+    }
 }
 
 #[test]

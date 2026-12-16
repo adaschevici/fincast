@@ -12,7 +12,8 @@
 //! * [`tap`]: starts the helper and turns its output into [`Event`]s.
 //! * [`record`](mod@record): decides where the recording starts and ends
 //!   (first sound, lasting silence) and writes the WAV file.
-//! * [`tracks`]: cuts a long recording into the songs it holds.
+//! * [`tracks`]: cuts a long recording into the songs it holds, while it is
+//!   being made.
 //! * [`session`]: reads which page a Firefox profile of fincast's is showing.
 //! * [`helper`]: where the helper program comes from.
 //! * [`wav`] and [`tone`]: the file format, and a test tone for self-checks.
@@ -31,7 +32,7 @@ pub mod tracks;
 pub mod wav;
 
 pub use protocol::Message;
-pub use record::{Mark, Progress, Recording, Settings, Stage, Stop, record, record_marked};
+pub use record::{Progress, Reach, Recording, Settings, Stage, Stop, record, record_watched};
 pub use tap::{Event, Tap};
 
 /// What can go wrong while recording.

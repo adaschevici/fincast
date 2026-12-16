@@ -1,4 +1,4 @@
-//! Cutting one long recording into the songs it holds.
+//! Cutting a long recording into the songs it holds, while it is made.
 //!
 //! A page that plays one thing after another (a mix, a playlist left
 //! running) is recorded as one file. Two things tell where a song ends:
@@ -8,14 +8,17 @@
 //!   [`session`](crate::session)), which is only known to within some
 //!   seconds: the silence nearest to it is the cut.
 //!
+//! A [`Cutter`] reads the file as it grows and writes every finished song to
+//! a file of its own, so that a song can be used as soon as it is over.
+//!
 //! Nothing here uses a clock: positions are frames of the recording.
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::wav::header;
+use crate::wav::{HEADER_BYTES, header};
 use crate::{Error, Result};
 
 /// Loudness is judged in steps of this length.
@@ -49,11 +52,14 @@ pub struct Survey {
     pub sample_rate: u32,
     /// Samples per frame.
     pub channels: u16,
-    /// Frames in the file.
+    /// Frames looked at.
     pub frames: u64,
     /// Frames per loudness step.
     window: u64,
-    /// One entry per step: whether anything in it is audible.
+    /// Samples beyond this, of 16 bits, are audible.
+    limit: i32,
+    /// One entry per step: whether anything in it is audible. Only the last
+    /// step can be shorter than `window`, and only at the end of the file.
     loud: Vec<bool>,
 }
 
@@ -61,11 +67,13 @@ fn wrong(path: &Path, what: &str) -> Error {
     Error::Tracks(format!("{} {what}", path.display()))
 }
 
-/// Reads the header of a WAV file this crate wrote.
-fn open(path: &Path) -> Result<(BufReader<File>, u32, u16, u64)> {
+/// Opens a WAV file this crate wrote or is writing. Returns the file, its
+/// sample rate and channels, and the frames its header says it has (none
+/// while it is being written).
+fn open(path: &Path) -> Result<(File, u32, u16, u64)> {
     let context = || format!("could not read {}", path.display());
-    let mut file = BufReader::new(File::open(path).map_err(Error::io(context()))?);
-    let mut head = [0u8; 44];
+    let mut file = File::open(path).map_err(Error::io(context()))?;
+    let mut head = [0u8; HEADER_BYTES as usize];
     file.read_exact(&mut head).map_err(Error::io(context()))?;
     let u16_at = |at: usize| u16::from_le_bytes([head[at], head[at + 1]]);
     let u32_at =
@@ -90,35 +98,70 @@ fn frames_in(time: Duration, sample_rate: u32) -> u64 {
 }
 
 impl Survey {
-    /// Reads the WAV file `path` (one this crate wrote) and notes where it
-    /// is louder than `threshold` (of full scale 1.0).
-    pub fn of(path: &Path, threshold: f32) -> Result<Survey> {
-        let (mut file, sample_rate, channels, frames) = open(path)?;
-        let window = frames_in(WINDOW, sample_rate).max(1);
-        let limit = (threshold.clamp(0.0, 1.0) * f32::from(i16::MAX)).round() as i32;
-        let step_bytes = window as usize * usize::from(channels) * 2;
-        let mut buffer = vec![0u8; step_bytes];
-        let mut loud = Vec::with_capacity((frames / window + 1) as usize);
-        let mut left = frames * u64::from(channels) * 2;
-        while left > 0 {
-            let take = (left as usize).min(step_bytes);
-            file.read_exact(&mut buffer[..take])
-                .map_err(Error::io(format!("could not read {}", path.display())))?;
-            left -= take as u64;
-            let (samples, _) = buffer[..take].as_chunks::<2>();
-            loud.push(
-                samples
-                    .iter()
-                    .any(|sample| i32::from(i16::from_le_bytes(*sample)).abs() > limit),
-            );
-        }
-        Ok(Survey {
+    fn empty(sample_rate: u32, channels: u16, threshold: f32) -> Survey {
+        Survey {
             sample_rate,
             channels,
-            frames,
-            window,
-            loud,
-        })
+            frames: 0,
+            window: frames_in(WINDOW, sample_rate).max(1),
+            limit: (threshold.clamp(0.0, 1.0) * f32::from(i16::MAX)).round() as i32,
+            loud: Vec::new(),
+        }
+    }
+
+    /// Reads the finished WAV file `path` (one this crate wrote) and notes
+    /// where it is louder than `threshold` (of full scale 1.0).
+    pub fn of(path: &Path, threshold: f32) -> Result<Survey> {
+        let (mut file, sample_rate, channels, frames) = open(path)?;
+        let mut survey = Survey::empty(sample_rate, channels, threshold);
+        survey.read(&mut file, path, frames, true)?;
+        Ok(survey)
+    }
+
+    /// Looks at what `file` holds between the frames already looked at and
+    /// `frames`: whole steps only, unless `to_the_end` says that the file
+    /// will not grow any more.
+    fn read(&mut self, file: &mut File, path: &Path, frames: u64, to_the_end: bool) -> Result<()> {
+        let context = || format!("could not read {}", path.display());
+        let frame_bytes = u64::from(self.channels) * 2;
+        let mut take = frames.saturating_sub(self.frames);
+        if !to_the_end {
+            take -= take % self.window;
+        }
+        // A step that was cut short is never followed by another.
+        if take == 0 || !self.frames.is_multiple_of(self.window) {
+            return Ok(());
+        }
+        file.seek(SeekFrom::Start(HEADER_BYTES + self.frames * frame_bytes))
+            .map_err(Error::io(context()))?;
+        let step_bytes = (self.window * frame_bytes) as usize;
+        // About a second at a time.
+        let mut buffer = vec![0u8; step_bytes * 50];
+        let mut left = take * frame_bytes;
+        while left > 0 {
+            let count = (left as usize).min(buffer.len());
+            file.read_exact(&mut buffer[..count])
+                .map_err(Error::io(context()))?;
+            left -= count as u64;
+            for step in buffer[..count].chunks(step_bytes) {
+                let (samples, _) = step.as_chunks::<2>();
+                self.loud.push(
+                    samples
+                        .iter()
+                        .any(|sample| i32::from(i16::from_le_bytes(*sample)).abs() > self.limit),
+                );
+            }
+        }
+        self.frames += take;
+        Ok(())
+    }
+
+    /// Forgets what lies beyond `frames`.
+    fn keep(&mut self, frames: u64) {
+        if frames < self.frames {
+            self.frames = frames;
+            self.loud.truncate(frames.div_ceil(self.window) as usize);
+        }
     }
 
     /// Length of the recording.
@@ -184,102 +227,63 @@ pub struct Cut {
     pub at_silence: bool,
 }
 
-/// Cuts for page changes.
+/// The cut for one page change.
 ///
-/// `seen` holds, in order, the position the recording had reached when each
-/// change became known; the change itself happened up to `lag` earlier. The
-/// longest silence in that stretch is taken for the gap between the two
-/// songs (the latest one, when several are equally long). Where there is
-/// none, the cut is `lag` before the change became known.
+/// `seen` is the position the recording had reached when the change became
+/// known; the change itself happened up to `lag` earlier. `previous` is the
+/// cut before this one. The longest silence in that stretch is taken for
+/// the gap between the two songs (the latest one, when several are equally
+/// long). Where there is none, the cut is `lag` before the change became
+/// known.
 ///
-/// The result has one cut per entry of `seen`. A change that was known
-/// before the recording had anything in it cuts at 0, and a change with no
-/// room after the previous cut repeats that cut: the caller treats equal
-/// cuts as one.
-pub fn cuts_for_changes(
-    seen: &[u64],
+/// A change that was known before the recording had anything in it cuts at
+/// `previous`, and so does one with no room after it: the caller treats a
+/// cut that repeats the previous one as none.
+pub fn cut_for_change(
+    seen: u64,
+    previous: u64,
     silences: &[Run],
     survey: &Survey,
     lag: Duration,
-) -> Vec<Cut> {
+) -> Cut {
+    if seen == 0 {
+        return Cut {
+            frame: previous,
+            at_silence: true,
+        };
+    }
     let lag = survey.frames_in(lag);
     // The page can be a moment ahead of the sound.
-    let ahead = survey.frames_in(Duration::from_millis(500));
-    let mut cuts: Vec<Cut> = Vec::with_capacity(seen.len());
-    for position in seen {
-        let previous = cuts.last().map_or(0, |cut| cut.frame);
-        if *position == 0 {
-            cuts.push(Cut {
-                frame: previous,
-                at_silence: true,
-            });
-            continue;
-        }
-        let from = position.saturating_sub(lag).max(previous);
-        let to = (position + ahead).min(survey.frames);
-        let overlap = |run: &Run| run.end.min(to).saturating_sub(run.start.max(from));
-        let best = silences
-            .iter()
-            .filter(|run| overlap(run) > 0 && run.middle() > previous)
-            .max_by_key(|run| (overlap(run), run.start));
-        let cut = match best {
-            Some(run) => Cut {
-                // Inside the stretch the change can have happened in.
-                frame: run
-                    .middle()
-                    .clamp(from.max(previous + 1), to.max(previous + 1)),
-                at_silence: true,
-            },
-            None => Cut {
-                frame: position.saturating_sub(lag).max(previous),
-                at_silence: false,
-            },
-        };
-        cuts.push(cut);
+    let ahead = survey.frames_in(AHEAD);
+    let from = seen.saturating_sub(lag).max(previous);
+    let to = (seen + ahead).min(survey.frames);
+    let overlap = |run: &Run| run.end.min(to).saturating_sub(run.start.max(from));
+    let best = silences
+        .iter()
+        .filter(|run| overlap(run) > 0 && run.middle() > previous)
+        .max_by_key(|run| (overlap(run), run.start));
+    match best {
+        Some(run) => Cut {
+            // Inside the stretch the change can have happened in.
+            frame: run
+                .middle()
+                .clamp(from.max(previous + 1), to.max(previous + 1)),
+            at_silence: true,
+        },
+        None => Cut {
+            frame: seen.saturating_sub(lag).max(previous),
+            at_silence: false,
+        },
     }
-    cuts
 }
 
-/// Cuts at every silence of at least `gap`, and at every `break` (a place
-/// where the sound source stopped delivering for that long). For recordings
-/// where nothing else tells the songs apart.
-pub fn cuts_at_silences(
-    silences: &[Run],
-    breaks: &[(u64, Duration)],
-    gap: Duration,
-    survey: &Survey,
-) -> Vec<Cut> {
-    let least = survey.frames_in(gap);
-    let mut frames: Vec<u64> = silences
-        .iter()
-        // A silence at the very start or end separates nothing.
-        .filter(|run| run.frames() >= least && run.start > 0 && run.end < survey.frames)
-        .map(Run::middle)
-        .chain(
-            breaks
-                .iter()
-                .filter(|(frame, pause)| *pause >= gap && *frame > 0 && *frame < survey.frames)
-                .map(|(frame, _)| *frame),
-        )
-        .collect();
-    frames.sort_unstable();
-    frames.dedup();
-    frames
-        .into_iter()
-        .map(|frame| Cut {
-            frame,
-            at_silence: true,
-        })
-        .collect()
-}
+/// How far the page can be ahead of the sound: a change that became known
+/// at some position is judged once the recording is this much further.
+pub const AHEAD: Duration = Duration::from_millis(500);
 
 /// One song, in a file of its own.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Piece {
-    /// Which stretch of the recording this is: 0 is the part before the
-    /// first cut, 1 the part after it, and so on. Stretches that hold
-    /// nothing worth keeping have no piece.
-    pub part: usize,
     /// The WAV file.
     pub path: PathBuf,
     /// Its length.
@@ -309,62 +313,212 @@ impl Default for Trim {
     }
 }
 
-/// Writes the stretches between `cuts` (frames, ascending; equal ones count
-/// once) to `dir` as `piece-0001.wav`, `piece-0002.wav`, ..., each trimmed
-/// to its sound.
-pub fn split(
-    source: &Path,
-    survey: &Survey,
-    cuts: &[u64],
-    dir: &Path,
-    trim: &Trim,
-) -> Result<Vec<Piece>> {
-    let (mut file, sample_rate, channels, frames) = open(source)?;
-    if (sample_rate, channels, frames) != (survey.sample_rate, survey.channels, survey.frames) {
-        return Err(wrong(source, "changed while it was being cut"));
-    }
-    let frame_bytes = u64::from(channels) * 2;
-    let mut edges: Vec<u64> = std::iter::once(0)
-        .chain(cuts.iter().map(|cut| (*cut).min(frames)))
-        .chain(std::iter::once(frames))
-        .collect();
-    edges.sort_unstable();
+/// Cuts songs out of a recording while it is still being made.
+///
+/// The recording is a WAV file another part of this crate is writing.
+/// [`follow`](Cutter::follow) reads what it gained, and
+/// [`cut`](Cutter::cut) closes the song that was playing: what lies between
+/// the previous cut and this one is written to a file of its own, trimmed to
+/// its sound. Where to cut is the caller's decision;
+/// [`cut_for_change`](Cutter::cut_for_change) and
+/// [`silence_cuts`](Cutter::silence_cuts) propose places.
+#[derive(Debug)]
+pub struct Cutter {
+    source: PathBuf,
+    dir: PathBuf,
+    threshold: f32,
+    trim: Trim,
+    /// The recording and what is known about it, once it exists.
+    reading: Option<(File, Survey)>,
+    /// Where the song being recorded starts.
+    previous: u64,
+    /// Files written so far.
+    pieces: usize,
+    /// Loudness steps looked at for [`silence_cuts`](Cutter::silence_cuts).
+    scanned: usize,
+    /// Where the silence at the end of what was looked at begins.
+    quiet_since: Option<u64>,
+    /// Pauses in delivery looked at.
+    breaks: usize,
+    /// Places to cut that were found and not handed out yet.
+    due: Vec<u64>,
+}
 
-    let mut pieces = Vec::new();
-    // Equal cuts make empty stretches; they still count as parts, so that
-    // `part` is the index of the last cut at this place.
-    for (part, edge) in edges.windows(2).enumerate() {
-        let (from, to) = (edge[0], edge[1]);
-        let Some((first, last)) = survey.audible(from, to) else {
-            continue;
-        };
-        if last - first < survey.frames_in(trim.shortest) {
-            continue;
+impl Cutter {
+    /// A cutter for the recording `source` (which need not exist yet) that
+    /// writes `piece-0001.wav`, `piece-0002.wav`, ... to `dir`. Samples
+    /// louder than `threshold` (of full scale 1.0) count as sound.
+    pub fn new(source: &Path, dir: &Path, threshold: f32, trim: Trim) -> Cutter {
+        Cutter {
+            source: source.to_owned(),
+            dir: dir.to_owned(),
+            threshold,
+            trim,
+            reading: None,
+            previous: 0,
+            pieces: 0,
+            scanned: 0,
+            quiet_since: None,
+            breaks: 0,
+            due: Vec::new(),
         }
-        let start = first.saturating_sub(survey.frames_in(trim.lead)).max(from);
-        let end = (last + survey.frames_in(trim.tail)).min(to);
-        let path = dir.join(format!("piece-{:04}.wav", pieces.len() + 1));
+    }
+
+    /// Reads on, now that the recording has `frames` frames in its file.
+    pub fn follow(&mut self, frames: u64) -> Result<()> {
+        self.read_to(frames, false)
+    }
+
+    /// Reads to the end of the finished recording, which has `frames`
+    /// frames. Whatever was read beyond that (silence the recorder took
+    /// off the end again) is forgotten.
+    pub fn end(&mut self, frames: u64) -> Result<()> {
+        self.read_to(frames, true)?;
+        if let Some((_, survey)) = &mut self.reading {
+            survey.keep(frames);
+            self.previous = self.previous.min(survey.frames);
+        }
+        Ok(())
+    }
+
+    fn read_to(&mut self, frames: u64, whole: bool) -> Result<()> {
+        if frames == 0 {
+            return Ok(());
+        }
+        if self.reading.is_none() {
+            let (file, sample_rate, channels, _) = open(&self.source)?;
+            let survey = Survey::empty(sample_rate, channels, self.threshold);
+            self.reading = Some((file, survey));
+        }
+        let source = &self.source;
+        match &mut self.reading {
+            Some((file, survey)) => survey.read(file, source, frames, whole),
+            None => Ok(()),
+        }
+    }
+
+    fn survey(&self) -> Option<&Survey> {
+        self.reading.as_ref().map(|(_, survey)| survey)
+    }
+
+    /// Frames read so far.
+    pub fn frames(&self) -> u64 {
+        self.survey().map_or(0, |survey| survey.frames)
+    }
+
+    /// Where the song being recorded starts: the last cut.
+    pub fn start(&self) -> u64 {
+        self.previous
+    }
+
+    /// `time` as frames of this recording; 0 before it has any.
+    pub fn frames_in(&self, time: Duration) -> u64 {
+        self.survey().map_or(0, |survey| survey.frames_in(time))
+    }
+
+    /// `frames` of this recording as time.
+    pub fn time(&self, frames: u64) -> Duration {
+        self.survey()
+            .map_or(Duration::ZERO, |survey| survey.time(frames))
+    }
+
+    /// Where to cut for a page change that became known when the recording
+    /// had `seen` frames and happened up to `lag` earlier: see
+    /// [`cut_for_change`]. Judge a change once [`frames`](Cutter::frames)
+    /// is [`AHEAD`] past `seen`, or the recording is over.
+    pub fn cut_for_change(&self, seen: u64, lag: Duration) -> Cut {
+        match self.survey() {
+            Some(survey) => cut_for_change(seen, self.previous, &survey.silences(), survey, lag),
+            None => Cut {
+                frame: self.previous,
+                at_silence: seen == 0,
+            },
+        }
+    }
+
+    /// For recordings where nothing else tells the songs apart: the places
+    /// to cut that became known since the last call, in order. These are
+    /// the middle of every silence of at least `gap` that sound has followed,
+    /// and every one of `breaks` (the recorder's list of places where the
+    /// sound source stopped delivering) that lasted as long.
+    pub fn silence_cuts(&mut self, gap: Duration, breaks: &[(u64, Duration)]) -> Vec<u64> {
+        let Some((_, survey)) = &self.reading else {
+            return Vec::new();
+        };
+        let least = survey.frames_in(gap).max(survey.frames_in(SHORTEST_RUN));
+        for (index, loud) in survey.loud.iter().enumerate().skip(self.scanned) {
+            let at = index as u64 * survey.window;
+            match (loud, self.quiet_since) {
+                (false, None) => self.quiet_since = Some(at),
+                (true, Some(from)) => {
+                    self.quiet_since = None;
+                    // A silence at the very start separates nothing.
+                    if at - from >= least && from > 0 {
+                        self.due.push(from + (at - from) / 2);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.scanned = self.scanned.max(survey.loud.len());
+        for (frame, pause) in breaks.iter().skip(self.breaks) {
+            if *pause >= gap && *frame > 0 {
+                self.due.push(*frame);
+            }
+        }
+        self.breaks = self.breaks.max(breaks.len());
+        self.due.sort_unstable();
+        self.due.dedup();
+        let (frames, previous) = (survey.frames, self.previous);
+        let ready = self.due.partition_point(|frame| *frame <= frames);
+        self.due
+            .drain(..ready)
+            .filter(|frame| *frame > previous)
+            .collect()
+    }
+
+    /// Ends the song that is being recorded at `frame` (not before the
+    /// previous cut, not beyond what was read). Its sound goes to the next
+    /// `piece-NNNN.wav`, with a little silence around it. `None` when the
+    /// stretch holds less sound than is worth keeping.
+    pub fn cut(&mut self, frame: u64) -> Result<Option<Piece>> {
+        let Some((file, survey)) = &mut self.reading else {
+            return Ok(None);
+        };
+        let (from, to) = (self.previous, frame.clamp(self.previous, survey.frames));
+        self.previous = to;
+        let Some((first, last)) = survey.audible(from, to) else {
+            return Ok(None);
+        };
+        if last - first < survey.frames_in(self.trim.shortest) {
+            return Ok(None);
+        }
+        let start = first
+            .saturating_sub(survey.frames_in(self.trim.lead))
+            .max(from);
+        let end = (last + survey.frames_in(self.trim.tail)).min(to);
+        let frame_bytes = u64::from(survey.channels) * 2;
+        let path = self.dir.join(format!("piece-{:04}.wav", self.pieces + 1));
         let context = || format!("could not write {}", path.display());
         let bytes = (end - start) * frame_bytes;
         let mut out = BufWriter::new(File::create(&path).map_err(Error::io(context()))?);
-        out.write_all(&header(sample_rate, channels, bytes as u32))
+        out.write_all(&header(survey.sample_rate, survey.channels, bytes as u32))
             .map_err(Error::io(context()))?;
-        file.seek(SeekFrom::Start(44 + start * frame_bytes))
+        file.seek(SeekFrom::Start(HEADER_BYTES + start * frame_bytes))
             .map_err(Error::io(context()))?;
         let copied =
-            std::io::copy(&mut (&mut file).take(bytes), &mut out).map_err(Error::io(context()))?;
+            std::io::copy(&mut (&mut *file).take(bytes), &mut out).map_err(Error::io(context()))?;
         if copied != bytes {
-            return Err(wrong(source, "is shorter than its header says"));
+            return Err(wrong(&self.source, "is shorter than what was read of it"));
         }
         out.flush().map_err(Error::io(context()))?;
-        pieces.push(Piece {
-            part,
+        self.pieces += 1;
+        Ok(Some(Piece {
             path,
             duration: survey.time(end - start),
             starts_at: survey.time(start),
-        });
+        }))
     }
-    Ok(pieces)
 }
 
 #[cfg(test)]
@@ -418,6 +572,16 @@ mod tests {
         assert!(near(silences[1].start, 36.55) && near(silences[1].end, 39.55));
     }
 
+    const LAG: Duration = Duration::from_secs(17);
+
+    /// A cutter that has read all of the finished recording `path`.
+    fn cutter(path: &Path, out: &Path) -> Cutter {
+        let frames = Survey::of(path, 0.001).unwrap().frames;
+        let mut cutter = Cutter::new(path, out, 0.001, Trim::default());
+        cutter.end(frames).unwrap();
+        cutter
+    }
+
     #[test]
     fn a_page_change_cuts_at_the_silence_before_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -432,19 +596,13 @@ mod tests {
                 (60.0, true),
             ],
         );
-        let survey = Survey::of(&path, 0.001).unwrap();
-        let silences = survey.silences();
+        let cutter = cutter(&path, dir.path());
+        let first = cutter.cut_for_change(0, LAG);
+        assert_eq!(first.frame, 0, "known before any sound: the start");
         // The change became known 12 seconds into the second song.
-        let cuts = cuts_for_changes(
-            &[0, seconds(63.8)],
-            &silences,
-            &survey,
-            Duration::from_secs(17),
-        );
-        assert_eq!(cuts.len(), 2);
-        assert_eq!(cuts[0].frame, 0, "known before any sound: the start");
-        assert!(cuts[1].at_silence);
-        assert!(near(cuts[1].frame, 51.2), "{cuts:?}");
+        let cut = cutter.cut_for_change(seconds(63.8), LAG);
+        assert!(cut.at_silence);
+        assert!(near(cut.frame, 51.2), "{cut:?}");
     }
 
     #[test]
@@ -460,50 +618,39 @@ mod tests {
                 (30.0, true),
             ],
         );
-        let survey = Survey::of(&path, 0.001).unwrap();
-        let cuts = cuts_for_changes(
-            &[seconds(35.0)],
-            &survey.silences(),
-            &survey,
-            Duration::from_secs(17),
-        );
-        assert!(near(cuts[0].frame, 29.5), "{cuts:?}");
+        let cut = cutter(&path, dir.path()).cut_for_change(seconds(35.0), LAG);
+        assert!(near(cut.frame, 29.5), "{cut:?}");
     }
 
     #[test]
     fn without_a_silence_the_cut_is_an_estimate() {
         let dir = tempfile::tempdir().unwrap();
         let path = recording(dir.path(), &[(120.0, true)]);
-        let survey = Survey::of(&path, 0.001).unwrap();
-        let cuts = cuts_for_changes(
-            &[seconds(40.0), seconds(41.0), seconds(100.0)],
-            &survey.silences(),
-            &survey,
-            Duration::from_secs(17),
-        );
-        assert!(!cuts[0].at_silence);
-        assert!(near(cuts[0].frame, 23.0), "{cuts:?}");
-        // A second change right after the first has no stretch of its own.
-        assert!(near(cuts[1].frame, 24.0), "{cuts:?}");
-        assert!(near(cuts[2].frame, 83.0), "{cuts:?}");
-        assert!(cuts.windows(2).all(|pair| pair[0].frame <= pair[1].frame));
+        let mut cutter = cutter(&path, dir.path());
+        let first = cutter.cut_for_change(seconds(40.0), LAG);
+        assert!(!first.at_silence);
+        assert!(near(first.frame, 23.0), "{first:?}");
+        assert!(cutter.cut(first.frame).unwrap().is_some());
+        // A second change right after the first has a second of its own.
+        let second = cutter.cut_for_change(seconds(41.0), LAG);
+        assert!(near(second.frame, 24.0), "{second:?}");
+        assert!(cutter.cut(second.frame).unwrap().is_none(), "a scrap");
+        let third = cutter.cut_for_change(seconds(100.0), LAG);
+        assert!(near(third.frame, 83.0), "{third:?}");
     }
 
     #[test]
     fn a_silence_is_only_used_once() {
         let dir = tempfile::tempdir().unwrap();
         let path = recording(dir.path(), &[(20.0, true), (2.0, false), (40.0, true)]);
-        let survey = Survey::of(&path, 0.001).unwrap();
+        let mut cutter = cutter(&path, dir.path());
         // Two changes became known within the same stretch.
-        let cuts = cuts_for_changes(
-            &[seconds(25.0), seconds(30.0)],
-            &survey.silences(),
-            &survey,
-            Duration::from_secs(17),
-        );
-        assert!(near(cuts[0].frame, 21.0), "{cuts:?}");
-        // The second repeats the first: to the caller they are one cut.
-        assert_eq!(cuts[1].frame, cuts[0].frame, "{cuts:?}");
+        let first = cutter.cut_for_change(seconds(25.0), LAG);
+        assert!(near(first.frame, 21.0), "{first:?}");
+        cutter.cut(first.frame).unwrap();
+        // The second repeats the first: to the caller that is no cut.
+        let second = cutter.cut_for_change(seconds(30.0), LAG);
+        assert_eq!(second.frame, cutter.start(), "{second:?}");
     }
 
     #[test]
@@ -518,23 +665,22 @@ mod tests {
                 (10.0, true),
                 (1.5, false),
                 (25.0, true),
-                (2.0, false),
+                (2.0, false), // at the end: separates nothing
             ],
         );
-        let survey = Survey::of(&path, 0.001).unwrap();
-        let cuts = cuts_at_silences(
-            &survey.silences(),
+        let mut cutter = cutter(&path, dir.path());
+        let frames = cutter.silence_cuts(
+            Duration::from_secs(1),
             &[
                 (seconds(45.0), Duration::from_secs(3)),
                 (seconds(50.0), Duration::from_millis(200)),
             ],
-            Duration::from_secs(1),
-            &survey,
         );
-        let frames: Vec<u64> = cuts.iter().map(|cut| cut.frame).collect();
         assert_eq!(frames.len(), 2, "{frames:?}");
         assert!(near(frames[0], 31.65), "{frames:?}");
         assert_eq!(frames[1], seconds(45.0), "where the source paused");
+        // Asked again, there is nothing new.
+        assert!(cutter.silence_cuts(Duration::from_secs(1), &[]).is_empty());
     }
 
     #[test]
@@ -551,29 +697,80 @@ mod tests {
                 (4.0, false),
             ],
         );
-        let survey = Survey::of(&path, 0.001).unwrap();
         let out = tempfile::tempdir().unwrap();
-        let cuts = [seconds(13.0), seconds(13.0), seconds(18.0), seconds(30.0)];
-        let pieces = split(&path, &survey, &cuts, out.path(), &Trim::default()).unwrap();
-        assert_eq!(pieces.len(), 2, "{pieces:?}");
-
+        let mut cutter = cutter(&path, out.path());
         // The first song: all of it and half a second of what follows.
-        assert_eq!(pieces[0].part, 0);
-        assert!((pieces[0].duration.as_secs_f64() - 12.5).abs() < 0.05);
-        assert_eq!(pieces[0].starts_at, Duration::ZERO);
-        // The third stretch was a scrap. The song after it is part 3: the
-        // doubled cut counts twice, so that `part` names the last cut there.
-        assert_eq!(pieces[1].part, 3);
-        assert!((pieces[1].duration.as_secs_f64() - 9.7).abs() < 0.05);
-        assert!((pieces[1].starts_at.as_secs_f64() - 18.8).abs() < 0.05);
+        let first = cutter.cut(seconds(13.0)).unwrap().unwrap();
+        assert!((first.duration.as_secs_f64() - 12.5).abs() < 0.05);
+        assert_eq!(first.starts_at, Duration::ZERO);
+        // A cut that repeats the one before closes nothing.
+        assert!(cutter.cut(seconds(13.0)).unwrap().is_none());
+        assert!(cutter.cut(seconds(18.0)).unwrap().is_none(), "the scrap");
+        let second = cutter.cut(seconds(30.0)).unwrap().unwrap();
+        assert!((second.duration.as_secs_f64() - 9.7).abs() < 0.05);
+        assert!((second.starts_at.as_secs_f64() - 18.8).abs() < 0.05);
+        // Only silence is left.
+        assert!(cutter.cut(u64::MAX).unwrap().is_none());
+        assert_eq!(cutter.start(), cutter.frames());
 
         // Each piece is a complete WAV file with the same format.
-        let piece = Survey::of(&pieces[1].path, 0.001).unwrap();
+        let piece = Survey::of(&second.path, 0.001).unwrap();
         assert_eq!((piece.sample_rate, piece.channels), (RATE, 2));
-        assert_eq!(piece.duration(), pieces[1].duration);
-        let size = std::fs::metadata(&pieces[1].path).unwrap().len();
+        assert_eq!(piece.duration(), second.duration);
+        let size = std::fs::metadata(&second.path).unwrap().len();
         assert_eq!(size, 44 + piece.frames * 4);
-        assert!(pieces[1].path.ends_with("piece-0002.wav"));
+        assert!(second.path.ends_with("piece-0002.wav"));
+    }
+
+    #[test]
+    fn songs_are_cut_out_while_the_recording_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.wav");
+        let out = tempfile::tempdir().unwrap();
+        let mut cutter = Cutter::new(&path, out.path(), 0.001, Trim::default());
+        let gap = Duration::from_secs(1);
+        // Nothing recorded yet: nothing to read, nothing to cut.
+        cutter.follow(0).unwrap();
+        assert!(cutter.silence_cuts(gap, &[]).is_empty());
+        assert!(cutter.cut(seconds(5.0)).unwrap().is_none());
+
+        let mut wav = WavWriter::create(&path, RATE, 2).unwrap();
+        let mut add = |wav: &mut WavWriter, length: f64, loud: bool| {
+            let level = if loud { 0.4 } else { 0.0 };
+            wav.write(&vec![level; seconds(length) as usize * 2])
+                .unwrap();
+            wav.flush().unwrap();
+            cutter.follow(wav.frames()).unwrap();
+            cutter.silence_cuts(gap, &[])
+        };
+        assert!(add(&mut wav, 12.0, true).is_empty());
+        // The silence is not over yet: it could be the end.
+        assert!(add(&mut wav, 2.0, false).is_empty());
+        // Half a step more than whole steps, to see that nothing is lost.
+        let cuts = add(&mut wav, 3.005, true);
+        assert_eq!(cuts.len(), 1, "{cuts:?}");
+        assert!(near(cuts[0], 13.0), "{cuts:?}");
+        let first = cutter.cut(cuts[0]).unwrap().unwrap();
+        assert!((first.duration.as_secs_f64() - 12.5).abs() < 0.05);
+        assert!(first.path.ends_with("piece-0001.wav"));
+        assert_eq!(Survey::of(&first.path, 0.001).unwrap().silences().len(), 1);
+
+        // The recorder takes the silence off the end again.
+        wav.write(&vec![0.4; seconds(6.0) as usize * 2]).unwrap();
+        wav.write(&vec![0.0; seconds(8.0) as usize * 2]).unwrap();
+        wav.flush().unwrap();
+        cutter.follow(wav.frames()).unwrap();
+        let frames = wav.finish(Some(seconds(21.505))).unwrap();
+        cutter.end(frames).unwrap();
+        assert_eq!(cutter.frames(), frames);
+        assert!(cutter.silence_cuts(gap, &[]).is_empty());
+        let rest = cutter.cut(u64::MAX).unwrap().unwrap();
+        // From shortly before 14.0 to the end at 21.505.
+        assert!(
+            (rest.duration.as_secs_f64() - 7.705).abs() < 0.05,
+            "{rest:?}"
+        );
+        assert!((rest.starts_at.as_secs_f64() - 13.8).abs() < 0.05);
     }
 
     #[test]

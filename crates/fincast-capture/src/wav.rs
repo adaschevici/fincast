@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{Error, Result};
 
-const HEADER_BYTES: u64 = 44;
+pub(crate) const HEADER_BYTES: u64 = 44;
 /// A WAV file counts its size in 32 bits.
 const LARGEST_DATA_BYTES: u64 = u32::MAX as u64 - HEADER_BYTES;
 
@@ -66,6 +66,15 @@ impl WavWriter {
         )))?;
         self.frames += (whole / channels) as u64;
         Ok(())
+    }
+
+    /// Hands everything written so far to the file, so that it can be read
+    /// from there while the recording goes on.
+    pub fn flush(&mut self) -> Result<()> {
+        self.file.flush().map_err(Error::io(format!(
+            "could not write {}",
+            self.path.display()
+        )))
     }
 
     /// Completes the file, keeping at most `keep_frames` frames.
