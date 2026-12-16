@@ -20,7 +20,8 @@ anyhow = "1"
 async-trait = "0.1"
 command-fds = "0.3"
 clap = { version = "4.6", features = ["derive", "env"] }
-clap_complete = "4.6"
+# unstable-dynamic: completions the shell asks fincast for (`COMPLETE=fish fincast | source`).
+clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 deunicode = "1.6"
 id3 = { version = "1.17", default-features = false }
 indicatif = "0.18"

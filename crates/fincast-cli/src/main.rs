@@ -81,6 +81,9 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
 }
 
 fn main() -> ExitCode {
+    // `COMPLETE=fish fincast`: print the completion script, or answer the
+    // shell that asks what can come next, and leave. Otherwise nothing happens.
+    completions::answer_the_shell();
     let cli = Cli::parse();
     init_logging(cli.verbose);
     let runtime = match tokio::runtime::Builder::new_current_thread()

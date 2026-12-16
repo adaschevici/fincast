@@ -256,17 +256,14 @@ pub const TOPICS: &[Topic] = &[
         task: "Complete commands and options with the Tab key",
         examples: &[
             ex(
-                "fish",
-                "fincast completions fish > ~/.config/fish/completions/fincast.fish",
+                "fish: switch it on now (to keep it, put the line into ~/.config/fish/completions/fincast.fish)",
+                "COMPLETE=fish fincast | source",
             ),
             ex(
-                "zsh (the folder has to be in your fpath)",
-                "fincast completions zsh > ~/.zfunc/_fincast",
+                "bash: the same, kept in ~/.bashrc (for zsh: COMPLETE=zsh and ~/.zshrc)",
+                "eval \"$(COMPLETE=bash fincast)\"",
             ),
-            ex(
-                "bash (with the bash-completion package)",
-                "fincast completions bash > ~/.local/share/bash-completion/completions/fincast",
-            ),
+            ex("The same script, as a command", "fincast completions fish"),
         ],
     },
     Topic {
@@ -333,8 +330,8 @@ pub fn first_steps() -> String {
     text.push('\n');
     text.push_str(
         "More: `fincast examples` shows examples for every command, and every\n\
-         `fincast COMMAND --help` ends with its own. `fincast completions SHELL`\n\
-         sets up completion with the Tab key.",
+         `fincast COMMAND --help` ends with its own. For completion with the Tab\n\
+         key see `fincast completions --help`.",
     );
     text
 }
@@ -425,6 +422,12 @@ mod tests {
             );
         }
         for (command, line) in lines {
+            if line.contains("COMPLETE=") {
+                // A line for the shell around a bare `fincast`: the tests of
+                // the completions run these for real.
+                assert!(line.contains("fincast"), "{line}");
+                continue;
+            }
             let words = words(line);
             assert_eq!(words.first().map(String::as_str), Some("fincast"), "{line}");
             let cli = Cli::try_parse_from(&words);

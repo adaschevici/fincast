@@ -1,6 +1,8 @@
 //! `fincast examples`, the examples at the end of every `--help`, and
 //! `fincast completions`.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -59,7 +61,7 @@ fn every_help_ends_with_examples() {
         ("move", "fincast move 3 1"),
         ("clean", "fincast clean --dry-run"),
         ("update-ytdlp", "fincast --tools container update-ytdlp"),
-        ("completions", "fincast completions fish > "),
+        ("completions", "COMPLETE=fish fincast | source"),
     ] {
         let help = ok(&fincast(home.path())
             .args([command, "--help"])
@@ -121,90 +123,246 @@ fn examples_and_completions_do_not_need_a_working_configuration() {
         .unwrap());
     assert!(examples.contains("fincast doctor"));
     for shell in ["bash", "elvish", "fish", "powershell", "zsh"] {
-        let script = ok(&fincast(home.path())
+        // The command and the environment variable print the same script,
+        // but for the name fincast is called by.
+        let by_command = ok(&fincast(home.path())
             .env("FINCAST_CONFIG", &config)
             .args(["completions", shell])
             .output()
             .unwrap());
-        assert!(script.contains("update-ytdlp"), "{shell}");
-        assert!(script.contains("keep-profile"), "{shell}");
+        assert!(by_command.contains("COMPLETE"), "{shell}: {by_command}");
+        assert!(by_command.contains("fincast"), "{shell}: {by_command}");
+        let by_variable = ok(&fincast(home.path())
+            .env("FINCAST_CONFIG", &config)
+            .env("COMPLETE", shell)
+            .output()
+            .unwrap());
+        assert!(by_variable.contains("COMPLETE"), "{shell}: {by_variable}");
+        // Where a path is written as it is (no backslashes to escape).
+        if cfg!(unix) {
+            let program = env!("CARGO_BIN_EXE_fincast");
+            assert!(by_variable.contains(program), "{shell}: {by_variable}");
+            assert_eq!(
+                by_variable.replace(program, "fincast"),
+                by_command,
+                "{shell}"
+            );
+        }
     }
     let output = fincast(home.path())
         .args(["completions", "notashell"])
         .output()
         .unwrap();
     assert!(!output.status.success());
-}
-
-/// What fish offers for the words typed so far, with the script loaded.
-fn fish_offers(home: &Path, script: &Path, typed: &str) -> Option<Vec<String>> {
-    let output = Command::new("fish")
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", home)
-        .current_dir(home)
-        .arg("--no-config")
-        .arg("-c")
-        .arg("source $argv[1]; complete -C $argv[2]")
-        .arg(script)
-        .arg(typed)
-        .output()
-        .ok()?;
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    Some(
-        text(&output.stdout)
-            .lines()
-            .map(|line| line.split('\t').next().unwrap_or(line).to_owned())
-            .collect(),
-    )
-}
-
-/// Runs where fish is installed; elsewhere there is nothing to ask.
-#[test]
-fn fish_completes_commands_values_and_first_words() {
-    let home = tempfile::tempdir().unwrap();
-    let script = home.path().join("fincast.fish");
     let output = fincast(home.path())
-        .args(["completions", "fish"])
+        .env("COMPLETE", "notashell")
         .output()
         .unwrap();
-    std::fs::write(&script, ok(&output)).unwrap();
-    let work = home.path().join("work");
+    assert!(!output.status.success());
+    assert!(text(&output.stderr).contains("unknown shell"));
+    // COMPLETE=0 and an empty COMPLETE leave fincast as it is.
+    for off in ["0", ""] {
+        let output = fincast(home.path())
+            .env("COMPLETE", off)
+            .args(["examples", "sync"])
+            .output()
+            .unwrap();
+        assert!(ok(&output).contains("fincast sync --dry-run"));
+    }
+}
+
+/// A folder to complete in: one folder and one file.
+fn workplace(home: &Path) -> std::path::PathBuf {
+    let work = home.join("work");
     std::fs::create_dir_all(work.join("a-folder")).unwrap();
     std::fs::write(work.join("a-file"), "").unwrap();
+    work
+}
 
-    let Some(commands) = fish_offers(&work, &script, "fincast re") else {
+/// What fincast answers a shell that asks what can follow these words (the
+/// last one is the word being typed), the way fish asks.
+fn answers(work: &Path, words: &[&str]) -> Vec<String> {
+    let output = fincast(work)
+        .current_dir(work)
+        .env("COMPLETE", "fish")
+        .arg("--")
+        .arg("fincast")
+        .args(words)
+        .output()
+        .unwrap();
+    ok(&output)
+        .lines()
+        .map(|line| line.split('\t').next().unwrap_or(line).to_owned())
+        .collect()
+}
+
+#[test]
+fn fincast_tells_the_shell_what_can_come_next() {
+    let home = tempfile::tempdir().unwrap();
+    let work = workplace(home.path());
+    let answers = |words: &[&str]| answers(&work, words);
+    let has = |list: &[String], word: &str| list.iter().any(|item| item == word);
+
+    assert_eq!(answers(&["re"]), ["record", "rename", "remove"]);
+    let commands = answers(&[""]);
+    for command in [
+        "plan",
+        "convert",
+        "sync",
+        "clean",
+        "completions",
+        "examples",
+    ] {
+        assert!(has(&commands, command), "{command}: {commands:?}");
+    }
+    // Options, and the values of those with a fixed set.
+    let options = answers(&["record", "--"]);
+    assert!(has(&options, "--tracks") && has(&options, "--max-minutes"));
+    assert_eq!(
+        answers(&["convert", "--profile", ""]),
+        ["speech", "music", "source"]
+    );
+    assert_eq!(answers(&["convert", "--order", "n"]), ["newest"]);
+    // --tools in front of the command, and the command after it.
+    assert_eq!(answers(&["--tools", ""]), ["host", "container"]);
+    assert!(has(&answers(&["--tools", "container", ""]), "record"));
+    // The first word of a command.
+    let sites = answers(&["login", ""]);
+    assert_eq!(sites[..2], ["youtube", "linkedin"]);
+    let sites = answers(&["--tools", "container", "login", "--browser", "firefox", ""]);
+    assert_eq!(sites[..2], ["youtube", "linkedin"]);
+    assert!(!has(&answers(&["login", "youtube", ""]), "linkedin"));
+    assert_eq!(
+        answers(&["completions", ""])[..5],
+        ["bash", "elvish", "fish", "powershell", "zsh"]
+    );
+    assert_eq!(answers(&["examples", "up"]), ["update-ytdlp"]);
+    // Browsers by name, and a path all the same.
+    assert_eq!(
+        answers(&["record", "u", "--browser", "ch"]),
+        ["chrome", "chromium"]
+    );
+    if !cfg!(unix) {
+        // Paths are written differently elsewhere.
+        return;
+    }
+    let browsers = answers(&["login", "youtube", "--browser", ""]);
+    assert!(
+        has(&browsers, "firefox") && has(&browsers, "a-folder/"),
+        "{browsers:?}"
+    );
+    // A folder where a folder is wanted, a file where a file is.
+    let folders = answers(&["sync", "--to", "a"]);
+    assert_eq!(folders, ["a-folder/"]);
+    let files = answers(&["convert", "--from-file", "a-"]);
+    assert!(
+        has(&files, "a-file") && has(&files, "a-folder/"),
+        "{files:?}"
+    );
+}
+
+/// In a real fish, switched on the way the README says. Runs where fish is
+/// installed; elsewhere there is nothing to ask.
+#[test]
+fn fish_completes_once_the_line_is_sourced() {
+    let home = tempfile::tempdir().unwrap();
+    let work = workplace(home.path());
+    let offers = |typed: &str| -> Option<Vec<String>> {
+        let output = Command::new("fish")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", home.path())
+            .env("FINCAST", env!("CARGO_BIN_EXE_fincast"))
+            .current_dir(&work)
+            .arg("--no-config")
+            .arg("-c")
+            .arg("COMPLETE=fish $FINCAST | source; complete -C $argv[1]")
+            .arg(typed)
+            .output()
+            .ok()?;
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        Some(
+            text(&output.stdout)
+                .lines()
+                .map(|line| line.split('\t').next().unwrap_or(line).to_owned())
+                .collect(),
+        )
+    };
+    let Some(commands) = offers("fincast re") else {
         eprintln!("fish is not installed: its completions were not tried");
         return;
     };
-    assert_eq!(commands, ["record", "remove", "rename"]);
-    let offers = |typed: &str| fish_offers(&work, &script, typed).unwrap();
+    assert_eq!(commands, ["record", "rename", "remove"]);
+    let offers = |typed: &str| offers(typed).unwrap();
     assert_eq!(
         offers("fincast convert --profile "),
-        ["music", "source", "speech"]
+        ["speech", "music", "source"]
     );
-    assert_eq!(offers("fincast login "), ["linkedin", "youtube"]);
-    assert_eq!(
-        offers("fincast --tools container login --browser firefox "),
-        ["linkedin", "youtube"]
-    );
-    assert_eq!(offers("fincast logout "), ["linkedin", "youtube"]);
-    // Once the site is there, it is not offered again.
-    assert!(!offers("fincast login youtube ").contains(&"linkedin".to_owned()));
-    assert_eq!(
-        offers("fincast completions "),
-        ["bash", "elvish", "fish", "powershell", "zsh"]
-    );
-    assert!(offers("fincast examples ").contains(&"update-ytdlp".to_owned()));
-    assert!(!offers("fincast examples record ").contains(&"sync".to_owned()));
-    assert_eq!(offers("fincast --tools "), ["container", "host"]);
-    assert_eq!(offers("fincast record --tools "), ["container", "host"]);
-    assert!(offers("fincast --tools container ").contains(&"record".to_owned()));
+    assert_eq!(offers("fincast --tools "), ["host", "container"]);
+    assert_eq!(offers("fincast login ")[..2], ["youtube", "linkedin"]);
     assert_eq!(
         offers("fincast record u --browser ch"),
         ["chrome", "chromium"]
     );
-    // A folder where a folder is wanted, and no file.
-    assert_eq!(offers("fincast sync --to "), ["a-folder/"]);
+    assert_eq!(offers("fincast sync --to a"), ["a-folder/"]);
     assert!(offers("fincast record --").contains(&"--tracks".to_owned()));
+}
+
+/// In a real bash, switched on with the line that also works in the bash 3.2
+/// of macOS (`source <(...)` reads nothing there).
+#[cfg(unix)]
+#[test]
+fn bash_completes_once_the_line_is_evaluated() {
+    let home = tempfile::tempdir().unwrap();
+    let work = workplace(home.path());
+    let script = r#"
+eval "$(COMPLETE=bash "$FINCAST")"
+complete -p fincast >/dev/null || exit 3
+COMP_WORDS=("$@"); COMP_CWORD=$(( $# - 1 )); COMP_TYPE=9; COMPREPLY=()
+_clap_complete_fincast fincast "${COMP_WORDS[COMP_CWORD]}" "${COMP_WORDS[COMP_CWORD-1]}"
+printf '%s\n' "${COMPREPLY[@]}"
+"#;
+    let offers = |words: &[&str]| -> Option<Vec<String>> {
+        let output = Command::new("bash")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", home.path())
+            .env("FINCAST", env!("CARGO_BIN_EXE_fincast"))
+            .current_dir(&work)
+            .args(["--noprofile", "--norc", "-c", script, "bash", "fincast"])
+            .args(words)
+            .output()
+            .ok()?;
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            text(&output.stdout),
+            text(&output.stderr)
+        );
+        Some(
+            text(&output.stdout)
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        )
+    };
+    let Some(commands) = offers(&["re"]) else {
+        eprintln!("bash is not installed: its completions were not tried");
+        return;
+    };
+    assert_eq!(commands, ["record", "rename", "remove"]);
+    let offers = |words: &[&str]| offers(words).unwrap();
+    assert_eq!(
+        offers(&["convert", "--profile", ""]),
+        ["speech", "music", "source"]
+    );
+    assert_eq!(offers(&["--tools", ""]), ["host", "container"]);
+    assert_eq!(offers(&["login", ""])[..2], ["youtube", "linkedin"]);
+    assert_eq!(
+        offers(&["record", "u", "--browser", "ch"]),
+        ["chrome", "chromium"]
+    );
+    assert_eq!(offers(&["sync", "--to", "a"]), ["a-folder/"]);
+    assert_eq!(offers(&["clean", "--d"]), ["--dry-run"]);
 }

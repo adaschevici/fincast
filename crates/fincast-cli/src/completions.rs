@@ -1,119 +1,84 @@
-//! `fincast completions SHELL`: the script that teaches a shell fincast's
-//! commands, options and their values.
+//! Completion with the Tab key.
 //!
-//! The script comes from the command line definition, so it cannot fall
-//! behind it. For fish a few lines are added for what the generator leaves
-//! out there: the values of a command's first word (`login youtube`), the
-//! browser names, and `--tools` in front of the command.
+//! The shell asks fincast itself what can come next, so what it offers always
+//! matches the fincast that is installed. It is switched on by loading a
+//! short script when the shell starts:
+//!
+//! ```text
+//! COMPLETE=fish fincast | source        # fish
+//! source <(COMPLETE=bash fincast)       # bash, zsh
+//! ```
+//!
+//! `fincast completions SHELL` prints the same script.
 
-use std::fmt::Write as _;
+use std::ffi::OsStr;
 use std::io::Write as _;
 
 use anyhow::Context;
-use clap::{CommandFactory, ValueEnum};
-use clap_complete::Shell;
+use clap::CommandFactory;
+use clap_complete::engine::{
+    ArgValueCompleter, CompletionCandidate, PathCompleter, ValueCompleter,
+};
+use clap_complete::env::{CompleteEnv, Shells};
 
 use crate::args::{Cli, CompletionsArgs};
-use crate::config::ToolsMode;
-use crate::login::Site;
 use crate::outcome::Outcome;
 
+/// The environment variable that switches a run to completion.
+const VARIABLE: &str = "COMPLETE";
+
 /// The names `--browser` takes besides a path, as in `login::browser`.
-const BROWSERS: &[&str] = &["firefox", "chrome", "chromium", "brave", "edge"];
+const BROWSERS: &[(&str, &str)] = &[
+    ("firefox", "Firefox"),
+    ("chrome", "Google Chrome"),
+    ("chromium", "Chromium"),
+    ("brave", "Brave"),
+    ("edge", "Microsoft Edge"),
+];
 
-/// The functions the added fish lines use. `__fish_fincast_needs_command`
-/// and `__fish_fincast_using_subcommand` are the generator's own.
-const FISH_FUNCTIONS: &str = r#"
-# Added by fincast to what the generator above writes.
-
-# True between `fincast SUBCOMMAND` and its first word that is not an option.
-# After the subcommand's name come the options of it that take a value.
-function __fish_fincast_first_word_of
-    __fish_fincast_using_subcommand $argv[1]
-    or return 1
-    set -l cmd (commandline -opc)
-    set -l at (contains -i -- $argv[1] $cmd)
-    or return 1
-    set -l skip 0
-    for word in $cmd[(math $at + 1)..-1]
-        if test $skip -eq 1
-            set skip 0
-        else if contains -- $word $argv[2..-1]
-            set skip 1
-        else if not string match -q -- '-*' $word
-            return 1
-        end
-    end
-    return 0
-end
-
-# True right after `--tools` when no subcommand has been typed yet.
-function __fish_fincast_tools_first
-    set -l cmd (commandline -opc)
-    test "$cmd[-1]" = --tools
-    or return 1
-    set -l sub (__fish_fincast_needs_command)
-    test -z "$sub"
-end
-"#;
-
-fn fish_values<T: ValueEnum>() -> String {
-    let mut values = Vec::new();
-    for variant in T::value_variants() {
-        if let Some(value) = variant.to_possible_value() {
-            values.push(value.get_name().to_owned());
-        }
-    }
-    values.join(" ")
+/// With `COMPLETE=SHELL` in the environment: prints the script for that
+/// shell (no further words), or what can follow the words the shell passes,
+/// and ends the process. Does nothing otherwise. Must run before anything is
+/// written to stdout.
+pub fn answer_the_shell() {
+    CompleteEnv::with_factory(Cli::command)
+        .var(VARIABLE)
+        .complete();
 }
 
-/// The lines added to the fish script.
-fn fish_extra() -> String {
-    let mut text = FISH_FUNCTIONS.to_owned();
-    let sites = fish_values::<Site>();
-    let mut first_word = |command: &str, takes_value: &str, values: &str, what: &str| {
-        // Writing to a String cannot fail.
-        let _ = writeln!(
-            text,
-            "complete -c fincast -n \"__fish_fincast_first_word_of {command} --tools{takes_value}\" -f -a \"{values}\" -d '{what}'"
-        );
-    };
-    first_word("login", " --browser --start-url", &sites, "Site");
-    first_word("logout", "", &sites, "Site");
-    first_word("completions", "", &fish_values::<Shell>(), "Shell");
-    first_word(
-        "examples",
-        "",
-        &crate::examples::commands().join(" "),
-        "Command",
-    );
-    let _ = writeln!(
-        text,
-        "complete -c fincast -n \"__fish_fincast_using_subcommand convert record login\" -l browser -r -a \"{}\" -d 'Browser'",
-        BROWSERS.join(" ")
-    );
-    let _ = writeln!(
-        text,
-        "complete -c fincast -n \"__fish_fincast_tools_first\" -l tools -x -a \"{}\"",
-        fish_values::<ToolsMode>()
-    );
-    text
+/// What `--browser` offers: the browsers fincast knows by name, and paths.
+pub fn browser() -> ArgValueCompleter {
+    ArgValueCompleter::new(|current: &OsStr| {
+        let typed = current.to_string_lossy();
+        let mut candidates: Vec<CompletionCandidate> = BROWSERS
+            .iter()
+            .filter(|(key, _)| key.starts_with(typed.as_ref()))
+            .map(|(key, name)| CompletionCandidate::new(*key).help(Some((*name).into())))
+            .collect();
+        candidates.extend(PathCompleter::any().complete(current));
+        candidates
+    })
 }
 
-/// The completion script for one shell.
-pub fn script(shell: Shell) -> Vec<u8> {
-    let mut command = Cli::command();
+/// The script that switches completion on in one shell, as
+/// `COMPLETE=SHELL fincast` prints it.
+pub fn script(shell: clap_complete::Shell) -> anyhow::Result<Vec<u8>> {
+    let name = shell.to_string();
+    let shells = Shells::builtins();
+    let completer = shells
+        .completer(&name)
+        .with_context(|| format!("no completion for {name}"))?;
     let mut script = Vec::new();
-    clap_complete::generate(shell, &mut command, "fincast", &mut script);
-    if shell == Shell::Fish {
-        script.extend_from_slice(fish_extra().as_bytes());
-    }
-    script
+    completer
+        .write_registration(VARIABLE, "fincast", "fincast", "fincast", &mut script)
+        .context("could not write the completion script")?;
+    Ok(script)
 }
 
 pub fn run(args: &CompletionsArgs) -> anyhow::Result<Outcome> {
+    let script = script(args.shell)?;
     let mut out = std::io::stdout().lock();
-    out.write_all(&script(args.shell))
+    out.write_all(&script)
         .and_then(|()| out.flush())
         .context("could not write the completion script")?;
     Ok(Outcome {
@@ -124,40 +89,38 @@ pub fn run(args: &CompletionsArgs) -> anyhow::Result<Outcome> {
 
 #[cfg(test)]
 mod tests {
+    use clap::ValueEnum;
+    use clap_complete::Shell;
+
     use super::*;
 
-    fn text(shell: Shell) -> String {
-        String::from_utf8(script(shell)).unwrap()
-    }
-
     #[test]
-    fn every_shell_gets_a_script_that_knows_the_commands() {
+    fn every_shell_gets_a_script_that_asks_fincast() {
         for shell in Shell::value_variants() {
-            let script = text(*shell);
-            for word in ["convert", "record", "sync", "clean", "tracks", "dry-run"] {
-                assert!(script.contains(word), "{shell}: {word}");
-            }
+            let script = String::from_utf8(script(*shell).unwrap()).unwrap();
+            assert!(script.contains("fincast"), "{shell}");
+            assert!(script.contains(VARIABLE), "{shell}");
         }
     }
 
     #[test]
-    fn the_fish_script_offers_values_and_folders() {
-        let script = text(Shell::Fish);
-        // The values of an option with a fixed set of them.
-        assert!(script.contains("speech") && script.contains("music"));
-        // Folders where a folder is wanted.
-        assert!(script.contains("__fish_complete_directories"));
-        // What fincast adds: sites, shells, commands with examples, browsers.
-        assert!(script.contains("-f -a \"youtube linkedin\""));
-        assert!(script.contains("-a \"bash elvish fish powershell zsh\""));
-        assert!(script.contains("-a \"firefox chrome chromium brave edge\""));
-        assert!(script.contains("-x -a \"host container\""));
-        assert!(script.contains("first_word_of examples --tools\" -f -a \"doctor plan convert"));
+    fn browsers_are_offered_by_name() {
+        let names = |typed: &str| -> Vec<String> {
+            browser()
+                .complete(OsStr::new(typed))
+                .iter()
+                .map(|c| c.get_value().to_string_lossy().into_owned())
+                .filter(|value| BROWSERS.iter().any(|(key, _)| key == value))
+                .collect()
+        };
+        assert_eq!(names("ch"), ["chrome", "chromium"]);
+        assert_eq!(names("fire"), ["firefox"]);
     }
 
     #[cfg(unix)]
     #[test]
     fn the_browser_names_are_the_ones_fincast_knows() {
-        assert_eq!(BROWSERS.join(", "), crate::login::browser::known_names());
+        let keys: Vec<&str> = BROWSERS.iter().map(|(key, _)| *key).collect();
+        assert_eq!(keys.join(", "), crate::login::browser::known_names());
     }
 }

@@ -89,8 +89,9 @@ pub enum Command {
     /// half-written files. Finished MP3s and saved logins stay.
     #[command(after_help = examples::help("clean"))]
     Clean(CleanArgs),
-    /// Print the script that makes your shell complete fincast's commands,
-    /// options and their values with the Tab key.
+    /// Print the script that switches on completion with the Tab key in
+    /// your shell: commands, options and their values. The same as running
+    /// fincast with `COMPLETE=SHELL` in the environment.
     #[command(after_help = examples::help("completions"))]
     Completions(CompletionsArgs),
     /// Show examples: for every command, or for the one you name.
@@ -229,7 +230,7 @@ pub struct RecordArgs {
     pub listen: bool,
 
     /// Recording: the browser to play in, as for `fincast login`.
-    #[arg(long, value_name = "NAME|PATH")]
+    #[arg(long, value_name = "NAME|PATH", add = crate::completions::browser())]
     pub browser: Option<String>,
 
     /// Recording: play in the browser profile fincast keeps on disk (sign in
@@ -277,7 +278,7 @@ pub struct LoginArgs {
     /// The browser to open: firefox, chrome, chromium, brave, edge, or the
     /// path of a browser's program (default: `browser` from the config file,
     /// else the first of those that is installed).
-    #[arg(long, value_name = "NAME|PATH")]
+    #[arg(long, value_name = "NAME|PATH", add = crate::completions::browser())]
     pub browser: Option<String>,
 
     /// Open this page instead of the site's usual login page (for when a
@@ -326,7 +327,9 @@ pub struct CleanArgs {
 
 #[derive(Debug, Args)]
 pub struct CompletionsArgs {
-    /// The shell to print the script for.
+    /// The shell to print the script for. Load the script when the shell
+    /// starts: the shell then asks fincast itself what can come next, so
+    /// nothing has to be renewed after an update.
     #[arg(value_enum)]
     pub shell: Shell,
 }
