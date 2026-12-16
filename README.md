@@ -115,6 +115,7 @@ fincast update-ytdlp         # update yt-dlp (with --tools container: rebuild th
 fincast login youtube        # a separate login just for fincast (also: linkedin)
 fincast logout youtube       # remove it again
 fincast clean                # remove what interrupted runs left behind
+fincast shows                # macOS: the shows you follow in Apple Podcasts (convert --followed takes them)
 fincast examples             # examples for every command (or: fincast examples record)
 COMPLETE=fish fincast | source   # switch on completion with the Tab key (see below)
 ```
@@ -196,6 +197,42 @@ names of your output folder are not completed: use the numbers that
 
 Exit codes: `0` everything worked, `2` some items failed, `3` nothing could be
 converted because it is protected or unsupported, `1` any other error.
+
+### The shows you follow in Apple Podcasts (macOS)
+
+If you follow shows in the Podcasts app, fincast can take the list from
+there, so that you do not have to collect links:
+
+```
+fincast shows                              # the shows you follow, with their feed addresses
+fincast convert --followed --since 7d      # this week's episodes of all of them
+fincast plan --followed --limit 1          # look first: the latest episode of each
+```
+
+To leave some shows out, write the list to a file, delete what you do not
+want, and convert from the file:
+
+```
+fincast shows --links > podcasts.txt
+fincast convert --from-file podcasts.txt --since 7d
+```
+
+Use `--followed` with `--since` or `--limit`: without them every episode of
+every show is taken. Run again, only what is new is added.
+
+How it works: the Podcasts app keeps its library in a database in its own
+folder on your Mac (`~/Library/Group Containers/….groups.com.apple.podcasts/Documents/MTLibrary.sqlite`).
+fincast copies that file to a private scratch folder, reads the list of shows
+from the copy (title, publisher, feed address, Apple's number of the show) and
+deletes the copy. It never writes to the app's files, reads nothing about
+what you played, and sends the list nowhere: the feeds are fetched from their
+publishers when you convert, as for any link. No Apple account or password is
+involved. The Mac has to have the shows, so the Podcasts app there must be
+signed in with "Sync Library" on if you follow them on another device. macOS
+may ask whether your terminal app may access data from other apps: allow it.
+Shows that have no public feed (subscriber-only ones) are listed but cannot be
+converted. `fincast shows --all` also lists shows that are in the library
+without being followed.
 
 ### Copying to the device
 
