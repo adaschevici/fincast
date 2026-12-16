@@ -1,20 +1,31 @@
-//! `fincast convert --pick`: choose episodes from a list in the terminal.
+//! `fincast convert --pick`: choose episodes on a screen in the terminal.
 //!
-//! The list is grouped by show; under it the description of the episode the
-//! cursor is on. [`Picker`] is the list itself, without a terminal: what a
-//! key does and what the screen shows. [`choose`] puts it on the terminal.
+//! The screen has the episodes, grouped by show, in one panel and what the
+//! feed says about the episode under the cursor in another. [`Picker`] is
+//! the screen without a terminal: what a key does and what is drawn (to any
+//! ratatui backend, which is how the tests look at it). [`choose`] puts it
+//! on the real terminal.
 
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 
 use anyhow::{Context, bail};
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use crossterm::style::{Attribute, SetAttribute};
-use crossterm::{cursor, event, queue, terminal};
+use ratatui::Frame;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{
+    Block, BorderType, List, ListItem, ListState, Paragraph, Scrollbar, ScrollbarOrientation,
+    ScrollbarState,
+};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Picks without a terminal: `all`, `none`, or the numbers of the episodes
 /// in the order the list shows them (`1,3,4`). For scripts and tests.
 const CHOICE_VARIABLE: &str = "FINCAST_PICK";
+
+/// From this width on the two panels stand side by side.
+const WIDE: u16 = 100;
 
 /// One episode in the list.
 #[derive(Debug, Clone, Default)]
@@ -48,35 +59,71 @@ pub enum Key {
     PageDown,
     First,
     Last,
+    NextShow,
+    PreviousShow,
     /// Pick or unpick the episode, or the whole show on its heading.
     Toggle,
     All,
     Nothing,
+    /// Start typing what to search for.
+    Search,
+    /// Scroll the description.
+    TextDown,
+    TextUp,
     Confirm,
+    /// Esc: drop the search if there is one, leave otherwise.
+    Back,
     Cancel,
 }
 
-/// How a line of the screen is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Style {
-    Plain,
-    Bold,
-    Dim,
-    /// The line the cursor is on.
-    Cursor,
+/// The colours of the screen. Without colour (`NO_COLOR`) only bold, dim
+/// and reverse are used.
+#[derive(Debug, Clone, Copy)]
+struct Look {
+    colour: bool,
 }
 
-/// One line of the screen.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Line {
-    pub text: String,
-    pub style: Style,
-}
+impl Look {
+    fn paint(self, style: Style, colour: Color) -> Style {
+        if self.colour { style.fg(colour) } else { style }
+    }
 
-fn line(text: impl Into<String>, style: Style) -> Line {
-    Line {
-        text: text.into(),
-        style,
+    fn accent(self) -> Style {
+        self.paint(Style::new(), Color::Cyan)
+    }
+
+    fn picked(self) -> Style {
+        self.paint(Style::new().add_modifier(Modifier::BOLD), Color::Green)
+    }
+
+    fn faint(self) -> Style {
+        if self.colour {
+            Style::new().fg(Color::DarkGray)
+        } else {
+            Style::new().add_modifier(Modifier::DIM)
+        }
+    }
+
+    fn cursor(self) -> Style {
+        if self.colour {
+            Style::new()
+                .fg(Color::White)
+                .bg(Color::Blue)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().add_modifier(Modifier::REVERSED)
+        }
+    }
+
+    fn badge(self) -> Style {
+        if self.colour {
+            Style::new()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().add_modifier(Modifier::REVERSED)
+        }
     }
 }
 
@@ -118,38 +165,38 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
             }
             continue;
         }
-        let mut current = String::new();
+        let mut line = String::new();
         for word in paragraph.split_whitespace() {
             let mut word = word.to_owned();
-            // A word longer than a line (a link) is cut into pieces.
+            // A word longer than a line (an address) is cut into pieces.
             while word.width() > width {
-                if !current.is_empty() {
-                    lines.push(std::mem::take(&mut current));
+                if !line.is_empty() {
+                    lines.push(std::mem::take(&mut line));
                 }
-                let mut piece = String::new();
+                let mut head = String::new();
                 let mut used = 0;
                 for c in word.chars() {
                     let w = c.width().unwrap_or(0);
                     if used + w > width {
                         break;
                     }
-                    piece.push(c);
+                    head.push(c);
                     used += w;
                 }
-                word = word[piece.len()..].to_owned();
-                lines.push(piece);
+                word = word[head.len()..].to_owned();
+                lines.push(head);
             }
-            if current.is_empty() {
-                current = word;
-            } else if current.width() + 1 + word.width() <= width {
-                current.push(' ');
-                current.push_str(&word);
+            if line.is_empty() {
+                line = word;
+            } else if line.width() + 1 + word.width() <= width {
+                line.push(' ');
+                line.push_str(&word);
             } else {
-                lines.push(std::mem::replace(&mut current, word));
+                lines.push(std::mem::replace(&mut line, word));
             }
         }
-        if !current.is_empty() {
-            lines.push(current);
+        if !line.is_empty() {
+            lines.push(line);
         }
     }
     while lines.last().is_some_and(String::is_empty) {
@@ -158,36 +205,47 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// The list: what is picked, where the cursor is, what the screen shows.
+/// The screen: what is picked, where the cursor is, what is searched for.
 pub struct Picker {
     groups: Vec<Group>,
     picked: Vec<Vec<bool>>,
+    /// The rows of the list as it is now: everything, or what the search
+    /// leaves.
     rows: Vec<Row>,
-    cursor: usize,
-    /// The first row on the screen.
-    top: usize,
+    /// Where the cursor is among `rows`, and what part of them is on screen.
+    list: ListState,
+    /// What the list is narrowed to, in lower case.
+    search: String,
+    /// Whether keys are being typed into the search.
+    typing: bool,
+    /// The first line of the description that is shown.
+    text_top: usize,
+    /// How many rows of the list fit the screen (from the last drawing).
+    page: usize,
+    look: Look,
 }
 
 impl Picker {
     pub fn new(groups: Vec<Group>) -> Picker {
-        let mut rows = Vec::new();
-        for (g, group) in groups.iter().enumerate() {
-            rows.push(Row::Show(g));
-            rows.extend((0..group.episodes.len()).map(|e| Row::Episode(g, e)));
-        }
         let picked = groups
             .iter()
             .map(|group| vec![false; group.episodes.len()])
             .collect();
-        // Start on the first episode, not on its show's heading.
-        let cursor = usize::from(rows.len() > 1);
-        Picker {
+        let mut picker = Picker {
             groups,
             picked,
-            rows,
-            cursor,
-            top: 0,
-        }
+            rows: Vec::new(),
+            list: ListState::default(),
+            search: String::new(),
+            typing: false,
+            text_top: 0,
+            page: 10,
+            look: Look {
+                colour: std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
+            },
+        };
+        picker.list_rows(None);
+        picker
     }
 
     /// What is picked: for every group, for every episode.
@@ -195,13 +253,66 @@ impl Picker {
         &self.picked
     }
 
+    fn cursor(&self) -> usize {
+        self.list.selected().unwrap_or(0)
+    }
+
+    fn row(&self) -> Option<Row> {
+        self.rows.get(self.cursor()).copied()
+    }
+
+    fn move_to(&mut self, row: usize) {
+        let row = row.min(self.rows.len().saturating_sub(1));
+        if self.list.selected() != Some(row) {
+            self.text_top = 0;
+        }
+        self.list.select((!self.rows.is_empty()).then_some(row));
+    }
+
+    /// Whether the search leaves this episode in the list.
+    fn shown(&self, g: usize, e: usize) -> bool {
+        if self.search.is_empty() {
+            return true;
+        }
+        let has = |text: &str| text.to_lowercase().contains(&self.search);
+        let episode = &self.groups[g].episodes[e];
+        has(&self.groups[g].title)
+            || has(&episode.title)
+            || episode.description.as_deref().is_some_and(has)
+    }
+
+    /// Makes the rows anew (after the search changed) and puts the cursor
+    /// on `keep` if that row is still there, else on the first episode.
+    fn list_rows(&mut self, keep: Option<Row>) {
+        let mut rows = Vec::new();
+        for (g, group) in self.groups.iter().enumerate() {
+            let episodes: Vec<usize> = (0..group.episodes.len())
+                .filter(|e| self.shown(g, *e))
+                .collect();
+            if episodes.is_empty() {
+                continue;
+            }
+            rows.push(Row::Show(g));
+            rows.extend(episodes.into_iter().map(|e| Row::Episode(g, e)));
+        }
+        self.rows = rows;
+        let at = keep
+            .and_then(|keep| self.rows.iter().position(|row| *row == keep))
+            // The first episode, not its show's heading.
+            .unwrap_or(usize::from(self.rows.len() > 1));
+        *self.list.offset_mut() = 0;
+        self.list.select(None);
+        self.move_to(at);
+    }
+
+    /// (picked, all, seconds of what is picked).
     fn count(&self) -> (usize, usize, f64) {
         let mut picked = 0;
         let mut seconds = 0.0;
         let mut all = 0;
         for (group, marks) in self.groups.iter().zip(&self.picked) {
+            all += group.episodes.len();
             for (episode, mark) in group.episodes.iter().zip(marks) {
-                all += 1;
                 if *mark {
                     picked += 1;
                     seconds += episode.seconds.unwrap_or(0.0);
@@ -211,275 +322,480 @@ impl Picker {
         (picked, all, seconds)
     }
 
-    /// Picks by the test and script variable's value.
+    /// Picks what `text` says: `all`, `none`, or numbers counted down the
+    /// list of episodes (`1,3,4`).
     pub fn pick_by_text(&mut self, text: &str) -> anyhow::Result<()> {
-        match text.trim() {
-            "all" => self.set_all(true),
-            "none" | "" => self.set_all(false),
-            numbers => {
-                let rows: Vec<(usize, usize)> = self
-                    .rows
-                    .iter()
-                    .filter_map(|row| match row {
-                        Row::Episode(g, e) => Some((*g, *e)),
-                        Row::Show(_) => None,
-                    })
-                    .collect();
-                self.set_all(false);
-                for number in numbers.split(',') {
-                    let index = number
-                        .trim()
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|n| (1..=rows.len()).contains(n))
-                        .with_context(|| {
-                            format!(
-                                "{CHOICE_VARIABLE}: `{}` is not a number from 1 to {}, `all` or `none`",
-                                number.trim(),
-                                rows.len()
-                            )
-                        })?;
-                    let (g, e) = rows[index - 1];
-                    self.picked[g][e] = true;
-                }
+        let text = text.trim();
+        let total: usize = self.groups.iter().map(|group| group.episodes.len()).sum();
+        match text.to_ascii_lowercase().as_str() {
+            "all" => {
+                self.set_every(true);
+                return Ok(());
             }
+            "none" | "" => {
+                self.set_every(false);
+                return Ok(());
+            }
+            _ => {}
+        }
+        let places: Vec<(usize, usize)> = self
+            .groups
+            .iter()
+            .enumerate()
+            .flat_map(|(g, group)| (0..group.episodes.len()).map(move |e| (g, e)))
+            .collect();
+        self.set_every(false);
+        for word in text.split([',', ' ']).filter(|word| !word.is_empty()) {
+            let number: usize = word
+                .parse()
+                .ok()
+                .filter(|number| (1..=total).contains(number))
+                .with_context(|| {
+                    format!(
+                        "{CHOICE_VARIABLE}: `{word}` is not a number from 1 to {total}, `all` or `none`"
+                    )
+                })?;
+            let (g, e) = places[number - 1];
+            self.picked[g][e] = true;
         }
         Ok(())
     }
 
-    fn set_all(&mut self, on: bool) {
+    fn set_every(&mut self, on: bool) {
         for marks in &mut self.picked {
             marks.fill(on);
         }
     }
 
-    /// Does what the key asks. `Some(true)`: go on with what is picked;
-    /// `Some(false)`: leave without doing anything. `page` is the number of
-    /// list lines on the screen.
-    pub fn press(&mut self, key: Key, page: usize) -> Option<bool> {
+    /// Picks or unpicks every episode the list shows now.
+    fn set_shown(&mut self, on: bool) {
+        for row in &self.rows {
+            if let Row::Episode(g, e) = *row {
+                self.picked[g][e] = on;
+            }
+        }
+    }
+
+    /// The row of the heading of the show after (or before) the cursor's.
+    fn show_from_cursor(&self, forward: bool) -> usize {
+        let cursor = self.cursor();
+        let heading = |row: &Row| matches!(row, Row::Show(_));
+        let found = if forward {
+            self.rows
+                .iter()
+                .enumerate()
+                .skip(cursor + 1)
+                .find(|(_, row)| heading(row))
+                .map(|(index, _)| index)
+        } else {
+            // From inside a show: its own heading first, then the one before.
+            self.rows[..cursor].iter().rposition(heading)
+        };
+        found.unwrap_or(cursor)
+    }
+
+    /// Does what `key` means. `Some(true)`: download what is picked.
+    /// `Some(false)`: leave without. `None`: go on.
+    pub fn press(&mut self, key: Key) -> Option<bool> {
         let last = self.rows.len().saturating_sub(1);
-        let page = page.max(1);
+        let cursor = self.cursor();
         match key {
-            Key::Up => self.cursor = self.cursor.saturating_sub(1),
-            Key::Down => self.cursor = (self.cursor + 1).min(last),
-            Key::PageUp => self.cursor = self.cursor.saturating_sub(page),
-            Key::PageDown => self.cursor = (self.cursor + page).min(last),
-            Key::First => self.cursor = 0,
-            Key::Last => self.cursor = last,
-            Key::Toggle => match self.rows.get(self.cursor) {
+            Key::Up => self.move_to(cursor.saturating_sub(1)),
+            Key::Down => self.move_to(cursor + 1),
+            Key::PageUp => self.move_to(cursor.saturating_sub(self.page.max(1))),
+            Key::PageDown => self.move_to(cursor + self.page.max(1)),
+            Key::First => self.move_to(0),
+            Key::Last => self.move_to(last),
+            Key::NextShow => self.move_to(self.show_from_cursor(true)),
+            Key::PreviousShow => self.move_to(self.show_from_cursor(false)),
+            Key::Toggle => match self.row() {
                 Some(Row::Episode(g, e)) => {
-                    self.picked[*g][*e] = !self.picked[*g][*e];
-                    // On to the next line, as checklists do.
-                    self.cursor = (self.cursor + 1).min(last);
+                    self.picked[g][e] = !self.picked[g][e];
+                    // On to the next one, so that Space can be held down.
+                    self.move_to(cursor + 1);
                 }
                 Some(Row::Show(g)) => {
-                    let all = self.picked[*g].iter().all(|mark| *mark);
-                    self.picked[*g].fill(!all);
+                    let shown: Vec<usize> = (0..self.groups[g].episodes.len())
+                        .filter(|e| self.shown(g, *e))
+                        .collect();
+                    let on = !shown.iter().all(|e| self.picked[g][*e]);
+                    for e in shown {
+                        self.picked[g][e] = on;
+                    }
                 }
                 None => {}
             },
-            Key::All => self.set_all(true),
-            Key::Nothing => self.set_all(false),
+            Key::All => self.set_shown(true),
+            Key::Nothing => self.set_shown(false),
+            Key::Search => self.typing = true,
+            Key::TextDown => self.text_top += 1,
+            Key::TextUp => self.text_top = self.text_top.saturating_sub(1),
             Key::Confirm => return Some(true),
-            Key::Cancel => return Some(false),
+            Key::Back if !self.search.is_empty() => self.set_search(String::new()),
+            Key::Back | Key::Cancel => return Some(false),
         }
         None
     }
 
-    /// How the screen splits: (list lines, lines for the description). A
-    /// short list leaves its room to the description.
-    fn split(&self, height: usize) -> (usize, usize) {
-        // Heading, rule, foot.
-        let free = height.saturating_sub(3);
-        let detail = (free / 2).clamp(3, 12).min(free.saturating_sub(1));
-        let list = free.saturating_sub(detail).clamp(1, self.rows.len().max(1));
-        (list, free.saturating_sub(list))
+    fn set_search(&mut self, search: String) {
+        let keep = self.row();
+        self.search = search.to_lowercase();
+        self.list_rows(keep);
     }
 
-    /// The number of list lines on a screen of this height.
-    pub fn page(&self, height: usize) -> usize {
-        self.split(height).0
+    /// A key while the search is being typed.
+    fn type_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Enter => self.typing = false,
+            KeyCode::Esc => {
+                self.typing = false;
+                self.set_search(String::new());
+            }
+            KeyCode::Backspace => {
+                let mut search = self.search.clone();
+                search.pop();
+                self.set_search(search);
+            }
+            KeyCode::Char(c) => {
+                let mut search = self.search.clone();
+                search.push(c);
+                self.set_search(search);
+            }
+            KeyCode::Up => self.move_to(self.cursor().saturating_sub(1)),
+            KeyCode::Down => self.move_to(self.cursor() + 1),
+            _ => {}
+        }
     }
 
-    fn row_line(&self, row: Row, width: usize, on_cursor: bool) -> Line {
+    /// A key from the keyboard. The answer is as for [`Picker::press`].
+    pub fn key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Option<bool> {
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return matches!(code, KeyCode::Char('c' | 'd')).then_some(false);
+        }
+        if self.typing {
+            self.type_key(code);
+            return None;
+        }
+        let shift = modifiers.contains(KeyModifiers::SHIFT);
+        let key = match code {
+            KeyCode::Up if shift => Key::TextUp,
+            KeyCode::Down if shift => Key::TextDown,
+            KeyCode::Char('K') => Key::TextUp,
+            KeyCode::Char('J') => Key::TextDown,
+            KeyCode::Up | KeyCode::Char('k') => Key::Up,
+            KeyCode::Down | KeyCode::Char('j') => Key::Down,
+            KeyCode::PageUp => Key::PageUp,
+            KeyCode::PageDown => Key::PageDown,
+            KeyCode::Home | KeyCode::Char('g') => Key::First,
+            KeyCode::End | KeyCode::Char('G') => Key::Last,
+            KeyCode::Tab => Key::NextShow,
+            KeyCode::BackTab => Key::PreviousShow,
+            KeyCode::Char(' ' | 'x') => Key::Toggle,
+            KeyCode::Char('a') => Key::All,
+            KeyCode::Char('n') => Key::Nothing,
+            KeyCode::Char('/') => Key::Search,
+            KeyCode::Enter => Key::Confirm,
+            KeyCode::Esc => Key::Back,
+            KeyCode::Char('q') => Key::Cancel,
+            _ => return None,
+        };
+        self.press(key)
+    }
+
+    fn panel<'a>(&self, title: &'a str, active: bool) -> Block<'a> {
+        let border = if active {
+            self.look.accent()
+        } else {
+            self.look.faint()
+        };
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(border)
+            .title(Line::from(Span::styled(
+                format!(" {title} "),
+                Style::new().add_modifier(Modifier::BOLD),
+            )))
+    }
+
+    /// One row of the list, `width` columns wide.
+    fn row_line(&self, row: Row, width: usize) -> Line<'static> {
+        let look = self.look;
         match row {
             Row::Show(g) => {
-                let picked = self.picked[g].iter().filter(|mark| **mark).count();
-                let text = format!(
-                    "{} ({picked} of {} picked)",
-                    self.groups[g].title,
-                    self.groups[g].episodes.len()
-                );
-                let style = if on_cursor {
-                    Style::Cursor
-                } else {
-                    Style::Bold
-                };
-                line(fit(&text, width), style)
+                let shown: Vec<usize> = (0..self.groups[g].episodes.len())
+                    .filter(|e| self.shown(g, *e))
+                    .collect();
+                let picked = shown.iter().filter(|e| self.picked[g][**e]).count();
+                let count = format!("{picked}/{}", shown.len());
+                let room = width.saturating_sub(count.width() + 3);
+                let title = fit(&self.groups[g].title, room);
+                let gap = width.saturating_sub(2 + title.width() + count.width());
+                Line::from(vec![
+                    Span::styled("\u{25be} ", look.accent()),
+                    Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(
+                        count,
+                        if picked > 0 {
+                            look.picked()
+                        } else {
+                            look.faint()
+                        },
+                    ),
+                ])
             }
             Row::Episode(g, e) => {
                 let episode = &self.groups[g].episodes[e];
-                let mark = if self.picked[g][e] { "[x]" } else { "[ ]" };
-                let date = episode.date.as_deref().unwrap_or("          ");
-                let time = episode.seconds.map(length).unwrap_or_default();
-                let text = format!("  {mark} {date} {time:>8}  {}", episode.title);
-                let style = if on_cursor {
-                    Style::Cursor
+                let mark = if self.picked[g][e] {
+                    Span::styled("\u{2713}", look.picked())
                 } else {
-                    Style::Plain
+                    Span::styled("\u{25cb}", look.faint())
                 };
-                line(fit(&text, width), style)
+                let date = episode.date.as_deref().unwrap_or("");
+                let time = episode.seconds.map(length).unwrap_or_default();
+                let facts = format!("{date:<10} {time:>8}");
+                let room = width.saturating_sub(4 + facts.width() + 2);
+                Line::from(vec![
+                    Span::raw("  "),
+                    mark,
+                    Span::raw(" "),
+                    Span::styled(facts, look.faint()),
+                    Span::raw("  "),
+                    Span::raw(fit(&episode.title, room)),
+                ])
             }
         }
     }
 
-    fn detail(&self, width: usize, lines: usize) -> Vec<Line> {
-        let mut out = Vec::new();
-        match self.rows.get(self.cursor) {
+    fn draw_top(&self, frame: &mut Frame, area: Rect) {
+        let (picked, all, seconds) = self.count();
+        let mut right = format!("{picked} of {all} picked");
+        if picked > 0 && seconds > 0.0 {
+            right.push_str(&format!(" \u{b7} {} to listen to", length(seconds)));
+        }
+        right.push(' ');
+        let left = Line::from(vec![
+            Span::styled(" fincast ", self.look.badge()),
+            Span::styled(" Pick episodes", Style::new().add_modifier(Modifier::BOLD)),
+        ]);
+        let style = if picked > 0 {
+            self.look.picked()
+        } else {
+            self.look.faint()
+        };
+        frame.render_widget(left, area);
+        frame.render_widget(Line::from(Span::styled(right, style)).right_aligned(), area);
+    }
+
+    fn draw_list(&mut self, frame: &mut Frame, area: Rect) {
+        let title = if self.search.is_empty() {
+            "Episodes".to_owned()
+        } else {
+            format!("Episodes with \u{201c}{}\u{201d}", self.search)
+        };
+        let episodes = self
+            .rows
+            .iter()
+            .filter(|row| matches!(row, Row::Episode(..)))
+            .count();
+        let place = self.rows[..self.cursor().min(self.rows.len())]
+            .iter()
+            .filter(|row| matches!(row, Row::Episode(..)))
+            .count()
+            + usize::from(matches!(self.row(), Some(Row::Episode(..))));
+        let foot = if episodes == 0 {
+            " nothing found ".to_owned()
+        } else {
+            format!(" {place} of {episodes} ")
+        };
+        let block = self
+            .panel(&title, true)
+            .title_bottom(Line::from(Span::styled(foot, self.look.faint())).right_aligned());
+        let inner = block.inner(area);
+        self.page = usize::from(inner.height).max(1);
+        // One column stays free for the scrollbar.
+        let width = usize::from(inner.width).saturating_sub(1);
+        let items: Vec<ListItem> = self
+            .rows
+            .iter()
+            .map(|row| ListItem::new(self.row_line(*row, width)))
+            .collect();
+        let list = List::new(items)
+            .block(block)
+            .highlight_style(self.look.cursor())
+            .scroll_padding(1);
+        frame.render_stateful_widget(list, area, &mut self.list);
+        if self.rows.len() > self.page {
+            let mut bar = ScrollbarState::new(self.rows.len()).position(self.cursor());
+            frame.render_stateful_widget(
+                Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                    .begin_symbol(None)
+                    .end_symbol(None)
+                    .style(self.look.accent()),
+                inner,
+                &mut bar,
+            );
+        }
+    }
+
+    fn draw_text(&mut self, frame: &mut Frame, area: Rect) {
+        let look = self.look;
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        let block = self.panel("About", false);
+        let inner = block.inner(area);
+        let width = usize::from(inner.width).saturating_sub(2).max(8);
+        let mut lines: Vec<Line> = Vec::new();
+        match self.row() {
             Some(Row::Episode(g, e)) => {
-                let episode = &self.groups[*g].episodes[*e];
-                out.push(line(fit(&episode.title, width), Style::Bold));
-                let text = episode
-                    .description
-                    .as_deref()
-                    .unwrap_or("The feed gives no description for this episode.");
-                let mut wrapped = wrap(text, width);
-                let room = lines.saturating_sub(1);
-                if wrapped.len() > room {
-                    wrapped.truncate(room);
-                    while wrapped.len() > 1 && wrapped.last().is_some_and(String::is_empty) {
-                        wrapped.pop();
-                    }
-                    if let Some(last) = wrapped.last_mut() {
-                        *last = fit(&format!("{last} \u{2026}"), width);
-                    }
+                let episode = &self.groups[g].episodes[e];
+                for line in wrap(&episode.title, width) {
+                    lines.push(Line::from(Span::styled(line, bold)));
                 }
-                out.extend(wrapped.into_iter().map(|text| line(text, Style::Plain)));
+                let mut facts = vec![self.groups[g].title.clone()];
+                facts.extend(episode.date.clone());
+                facts.extend(episode.seconds.map(length));
+                for line in wrap(&facts.join(" \u{b7} "), width) {
+                    lines.push(Line::from(Span::styled(line, look.accent())));
+                }
+                lines.push(Line::default());
+                match episode.description.as_deref() {
+                    Some(text) => lines.extend(wrap(text, width).into_iter().map(Line::from)),
+                    None => lines.push(Line::from(Span::styled(
+                        "The feed gives no description for this episode.",
+                        look.faint(),
+                    ))),
+                }
             }
             Some(Row::Show(g)) => {
-                out.push(line(fit(&self.groups[*g].title, width), Style::Bold));
-                out.push(line(
-                    fit("Space picks or unpicks every episode of this show.", width),
-                    Style::Plain,
+                let group = &self.groups[g];
+                for line in wrap(&group.title, width) {
+                    lines.push(Line::from(Span::styled(line, bold)));
+                }
+                let picked = self.picked[g].iter().filter(|mark| **mark).count();
+                lines.push(Line::from(Span::styled(
+                    format!("{picked} of {} episodes picked", group.episodes.len()),
+                    look.accent(),
+                )));
+                lines.push(Line::default());
+                lines.push(Line::from(
+                    "Space picks or unpicks every episode of this show.",
                 ));
             }
-            None => {}
+            None => lines.push(Line::from(Span::styled(
+                "No episode matches the search. Esc shows all again.",
+                look.faint(),
+            ))),
         }
-        out.truncate(lines);
-        out.resize(lines, line("", Style::Plain));
-        out
-    }
-
-    /// The whole screen: heading, list, rule, description, keys.
-    pub fn screen(&mut self, width: usize, height: usize) -> Vec<Line> {
-        let width = width.max(20);
-        let (list, detail) = self.split(height);
-        // Keep the cursor on the screen, with its show's heading if it fits.
-        if self.cursor < self.top {
-            self.top = self.cursor;
-        }
-        if self.cursor >= self.top + list {
-            self.top = self.cursor + 1 - list;
-        }
-        if self.top > 0
-            && self.cursor == self.top
-            && matches!(self.rows.get(self.cursor), Some(Row::Episode(_, 0)))
-        {
-            self.top -= 1;
-        }
-
-        let (picked, all, seconds) = self.count();
-        let mut heading = format!("Pick episodes: {picked} of {all} picked");
-        if picked > 0 && seconds > 0.0 {
-            heading.push_str(&format!(", {} to listen to", length(seconds)));
-        }
-        let mut lines = vec![line(fit(&heading, width), Style::Bold)];
-        for index in self.top..self.top + list {
-            match self.rows.get(index) {
-                Some(row) => lines.push(self.row_line(*row, width, index == self.cursor)),
-                None => lines.push(line("", Style::Plain)),
-            }
-        }
-        lines.push(line("\u{2500}".repeat(width), Style::Dim));
-        lines.extend(self.detail(width, detail));
-        lines.push(line(
-            fit(
-                "Up/Down move   Space pick   a all   n none   Enter download   q cancel",
-                width,
-            ),
-            Style::Dim,
-        ));
-        lines.truncate(height.max(1));
-        lines
-    }
-}
-
-/// The terminal while the list is on it; puts it back when dropped.
-struct Screen;
-
-impl Screen {
-    fn enter(out: &mut impl Write) -> anyhow::Result<Screen> {
-        terminal::enable_raw_mode().context("could not switch the terminal to key-by-key input")?;
-        let screen = Screen;
-        queue!(out, terminal::EnterAlternateScreen, cursor::Hide)?;
-        out.flush()?;
-        Ok(screen)
-    }
-}
-
-impl Drop for Screen {
-    fn drop(&mut self) {
-        let mut out = std::io::stdout();
-        let _ = queue!(out, cursor::Show, terminal::LeaveAlternateScreen);
-        let _ = out.flush();
-        let _ = terminal::disable_raw_mode();
-    }
-}
-
-fn draw(out: &mut impl Write, lines: &[Line]) -> anyhow::Result<()> {
-    queue!(
-        out,
-        cursor::MoveTo(0, 0),
-        terminal::Clear(terminal::ClearType::All)
-    )?;
-    for (index, line) in lines.iter().enumerate() {
-        queue!(out, cursor::MoveTo(0, index as u16))?;
-        let attribute = match line.style {
-            Style::Plain => None,
-            Style::Bold => Some(Attribute::Bold),
-            Style::Dim => Some(Attribute::Dim),
-            Style::Cursor => Some(Attribute::Reverse),
+        let room = usize::from(inner.height);
+        let hidden = lines.len().saturating_sub(room);
+        self.text_top = self.text_top.min(hidden);
+        let more = hidden - self.text_top;
+        let block = if more > 0 {
+            block.title_bottom(
+                Line::from(Span::styled(
+                    format!(" {more} more lines \u{b7} shift+\u{2193} "),
+                    look.faint(),
+                ))
+                .right_aligned(),
+            )
+        } else {
+            block
         };
-        if let Some(attribute) = attribute {
-            queue!(out, SetAttribute(attribute))?;
-        }
-        write!(out, "{}", line.text)?;
-        if attribute.is_some() {
-            queue!(out, SetAttribute(Attribute::Reset))?;
-        }
+        let shown: Vec<Line> = lines.into_iter().skip(self.text_top).take(room).collect();
+        let text = Rect {
+            x: inner.x + 1,
+            width: inner.width.saturating_sub(2),
+            ..inner
+        };
+        frame.render_widget(block, area);
+        frame.render_widget(Paragraph::new(shown), text);
     }
-    out.flush()?;
-    Ok(())
+
+    fn draw_foot(&self, frame: &mut Frame, area: Rect) {
+        let look = self.look;
+        if self.typing {
+            let line = Line::from(vec![
+                Span::styled(" Search: ", look.accent().add_modifier(Modifier::BOLD)),
+                Span::raw(self.search.clone()),
+                Span::styled("\u{2588}", look.accent()),
+                Span::styled("   enter keep   esc show all again", look.faint()),
+            ]);
+            frame.render_widget(line, area);
+            return;
+        }
+        let leave = if self.search.is_empty() {
+            ("q", "cancel")
+        } else {
+            ("esc", "show all again")
+        };
+        // The most needed first: what does not fit the line is left out.
+        let keys = [
+            ("\u{2191}\u{2193}", "move"),
+            ("space", "pick"),
+            ("enter", "download"),
+            leave,
+            ("/", "search"),
+            ("tab", "next show"),
+            ("a", "all"),
+            ("n", "none"),
+        ];
+        let mut spans = vec![Span::raw(" ")];
+        let mut used = 1;
+        for (key, what) in keys {
+            let wide = key.width() + 1 + what.width();
+            if used + wide > usize::from(area.width) {
+                break;
+            }
+            used += wide + 3;
+            spans.push(Span::styled(
+                key,
+                look.accent().add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(format!(" {what}   "), look.faint()));
+        }
+        frame.render_widget(Line::from(spans), area);
+    }
+
+    /// Draws the whole screen.
+    pub fn draw(&mut self, frame: &mut Frame) {
+        let area = frame.area();
+        if area.width < 30 || area.height < 8 {
+            frame.render_widget(
+                Paragraph::new("Make the window larger to pick episodes."),
+                area,
+            );
+            return;
+        }
+        let [top, middle, foot] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(6),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        let [list, text] = if area.width >= WIDE {
+            Layout::horizontal([Constraint::Percentage(56), Constraint::Percentage(44)])
+                .areas(middle)
+        } else {
+            // A short list leaves its room to the description.
+            let rows = u16::try_from(self.rows.len()).unwrap_or(u16::MAX);
+            let most = middle.height.saturating_sub(middle.height / 2).max(3);
+            let wanted = rows.saturating_add(2).clamp(3, most);
+            Layout::vertical([Constraint::Length(wanted), Constraint::Min(3)]).areas(middle)
+        };
+        self.draw_top(frame, top);
+        self.draw_list(frame, list);
+        self.draw_text(frame, text);
+        self.draw_foot(frame, foot);
+    }
 }
 
-fn key_of(code: KeyCode, modifiers: KeyModifiers) -> Option<Key> {
-    if modifiers.contains(KeyModifiers::CONTROL) {
-        return matches!(code, KeyCode::Char('c' | 'd')).then_some(Key::Cancel);
+/// Puts the terminal back when the screen is left, whichever way.
+struct Restore;
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        ratatui::restore();
     }
-    Some(match code {
-        KeyCode::Up | KeyCode::Char('k') => Key::Up,
-        KeyCode::Down | KeyCode::Char('j') => Key::Down,
-        KeyCode::PageUp => Key::PageUp,
-        KeyCode::PageDown => Key::PageDown,
-        KeyCode::Home | KeyCode::Char('g') => Key::First,
-        KeyCode::End | KeyCode::Char('G') => Key::Last,
-        KeyCode::Char(' ' | 'x') => Key::Toggle,
-        KeyCode::Char('a') => Key::All,
-        KeyCode::Char('n') => Key::Nothing,
-        KeyCode::Enter => Key::Confirm,
-        KeyCode::Esc | KeyCode::Char('q') => Key::Cancel,
-        _ => return None,
-    })
 }
 
 /// Whether a list can be shown at all: on a terminal, or with the picks
@@ -506,30 +822,33 @@ pub fn choose(groups: Vec<Group>) -> anyhow::Result<Option<Vec<Vec<bool>>>> {
         return Ok(Some(picker.picked().to_vec()));
     }
     ready()?;
-    let mut out = std::io::stdout();
-    let screen = Screen::enter(&mut out)?;
-    let result = loop {
-        let (width, height) = terminal::size().unwrap_or((80, 24));
-        let lines = picker.screen(usize::from(width), usize::from(height));
-        draw(&mut out, &lines)?;
+    let mut terminal = ratatui::try_init().context("could not take over the terminal")?;
+    let restore = Restore;
+    let download = loop {
+        terminal
+            .draw(|frame| picker.draw(frame))
+            .context("could not draw the list")?;
         match event::read().context("could not read the keyboard")? {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
-                let Some(key) = key_of(key.code, key.modifiers) else {
-                    continue;
-                };
-                if let Some(go_on) = picker.press(key, picker.page(usize::from(height))) {
-                    break go_on;
+                if let Some(download) = picker.key(key.code, key.modifiers) {
+                    break download;
                 }
             }
+            // Anything else (the window changed its size) draws again.
             _ => {}
         }
     };
-    drop(screen);
-    Ok(result.then(|| picker.picked().to_vec()))
+    drop(restore);
+    Ok(download.then(|| picker.picked().to_vec()))
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
     use super::*;
 
     fn episode(title: &str, minutes: u32, description: Option<&str>) -> Episode {
@@ -556,76 +875,184 @@ mod tests {
             },
             Group {
                 title: "A Quiet Hour".to_owned(),
-                episodes: vec![episode("Breathing", 60, Some("One long calm hour."))],
+                episodes: vec![episode("Breathing", 60, Some("Slow air."))],
             },
         ]
     }
 
-    fn texts(lines: &[Line]) -> Vec<&str> {
-        lines.iter().map(|line| line.text.as_str()).collect()
+    /// The screen as lines of text, drawn `width` by `height`.
+    fn screen(picker: &mut Picker, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| picker.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn has(lines: &[String], text: &str) -> bool {
+        lines.iter().any(|line| line.contains(text))
     }
 
     #[test]
-    fn the_screen_shows_shows_episodes_and_the_description_under_the_cursor() {
+    fn the_screen_shows_shows_episodes_and_what_the_feed_says() {
         let mut picker = Picker::new(two_shows());
-        let screen = picker.screen(60, 14);
-        assert_eq!(screen.len(), 14);
-        let text = texts(&screen);
-        assert_eq!(text[0], "Pick episodes: 0 of 3 picked");
-        assert_eq!(text[1], "Morning Laps (0 of 2 picked)");
-        assert_eq!(text[2], "  [ ] 2026-12-14    42:00  Open water");
-        assert_eq!(text[3], "  [ ] 2026-12-14    30:00  Turns");
-        assert_eq!(text[4], "A Quiet Hour (0 of 1 picked)");
-        assert_eq!(text[5], "  [ ] 2026-12-14  1:00:00  Breathing");
-        // The cursor starts on the first episode; its description is below.
-        assert_eq!(screen[2].style, Style::Cursor);
-        let rule = text
-            .iter()
-            .position(|line| line.starts_with('\u{2500}'))
-            .unwrap();
-        assert_eq!(text[rule + 1], "Open water");
-        assert_eq!(text[rule + 2], "We talk about open water and pools.");
-        assert_eq!(text[rule + 3], "");
-        assert_eq!(text[rule + 4], "Second paragraph.");
-        assert!(text[13].starts_with("Up/Down move"));
+        let lines = screen(&mut picker, 70, 20);
+        assert_eq!(lines.len(), 20);
+        assert!(
+            lines[0].starts_with(" fincast  Pick episodes"),
+            "{lines:#?}"
+        );
+        assert!(lines[0].ends_with("0 of 3 picked"), "{lines:#?}");
+        assert!(
+            lines[1].starts_with("\u{256d} Episodes \u{2500}"),
+            "{lines:#?}"
+        );
+        assert!(has(&lines, "\u{25be} Morning Laps"), "{lines:#?}");
+        assert!(
+            has(&lines, "\u{25cb} 2026-12-14    42:00  Open water"),
+            "{lines:#?}"
+        );
+        assert!(has(&lines, "\u{25cb} 2026-12-14  1:00:00  Breathing"));
+        assert!(has(&lines, " 1 of 3 "), "{lines:#?}");
+        // The cursor starts on the first episode; what the feed says about
+        // it is in the other panel.
+        assert!(has(&lines, "\u{256d} About \u{2500}"), "{lines:#?}");
+        assert!(has(&lines, "Morning Laps \u{b7} 2026-12-14 \u{b7} 42:00"));
+        assert!(has(&lines, "We talk about open water and pools."));
+        assert!(has(&lines, "Second paragraph."));
+        assert!(lines[19].contains("space pick"), "{lines:#?}");
+        assert!(
+            lines[19].contains("enter download   q cancel"),
+            "{lines:#?}"
+        );
+        // What does not fit the line is left out whole.
+        assert!(lines[19].ends_with("/ search"), "{lines:#?}");
 
-        // An episode without one says so; a show's heading explains Space.
-        picker.press(Key::Down, 5);
-        let screen = picker.screen(60, 14);
-        assert!(texts(&screen).contains(&"The feed gives no description for this episode."));
-        picker.press(Key::First, 5);
-        let screen = picker.screen(60, 14);
-        assert!(texts(&screen).contains(&"Space picks or unpicks every episode of this show."));
+        // An episode without a description says so; a show's heading
+        // explains Space.
+        picker.press(Key::Down);
+        let lines = screen(&mut picker, 70, 20);
+        assert!(has(
+            &lines,
+            "The feed gives no description for this episode."
+        ));
+        picker.press(Key::First);
+        let lines = screen(&mut picker, 70, 20);
+        assert!(has(
+            &lines,
+            "Space picks or unpicks every episode of this show."
+        ));
+    }
+
+    #[test]
+    fn a_wide_window_puts_the_panels_side_by_side() {
+        let mut picker = Picker::new(two_shows());
+        let lines = screen(&mut picker, 120, 16);
+        assert!(lines[1].contains("\u{256d} Episodes"), "{lines:#?}");
+        assert!(lines[1].contains("\u{256d} About"), "{lines:#?}");
+        // The list and what the feed says stand next to each other.
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("Morning Laps") && line.contains("Open water")),
+            "{lines:#?}"
+        );
+        assert!(lines[15].contains("n none"), "{lines:#?}");
     }
 
     #[test]
     fn keys_pick_episodes_and_whole_shows() {
         let mut picker = Picker::new(two_shows());
-        // Space picks and moves on.
-        assert_eq!(picker.press(Key::Toggle, 5), None);
+        // Space picks and goes on to the next episode.
+        assert_eq!(picker.press(Key::Toggle), None);
         assert_eq!(picker.picked(), [vec![true, false], vec![false]]);
-        let screen = picker.screen(60, 14);
-        let text = texts(&screen);
-        assert_eq!(text[0], "Pick episodes: 1 of 3 picked, 42:00 to listen to");
-        assert_eq!(text[1], "Morning Laps (1 of 2 picked)");
-        assert_eq!(text[2], "  [x] 2026-12-14    42:00  Open water");
-        assert_eq!(screen[3].style, Style::Cursor);
+        assert_eq!(picker.row(), Some(Row::Episode(0, 1)));
+        let lines = screen(&mut picker, 70, 20);
+        assert!(lines[0].ends_with("1 of 3 picked \u{b7} 42:00 to listen to"));
+        assert!(has(&lines, "\u{2713} 2026-12-14    42:00  Open water"));
+        assert!(has(&lines, "1/2"), "{lines:#?}");
 
-        // On a heading, Space picks the whole show, and unpicks it again.
-        picker.press(Key::Last, 5);
-        picker.press(Key::Up, 5);
-        picker.press(Key::Toggle, 5);
-        assert_eq!(picker.picked(), [vec![true, false], vec![true]]);
-        picker.press(Key::Toggle, 5);
-        assert_eq!(picker.picked(), [vec![true, false], vec![false]]);
-
-        picker.press(Key::All, 5);
-        assert_eq!(picker.picked(), [vec![true, true], vec![true]]);
-        picker.press(Key::Nothing, 5);
+        // On a show's heading Space picks the whole show, then unpicks it.
+        picker.press(Key::First);
+        picker.press(Key::Toggle);
+        assert_eq!(picker.picked(), [vec![true, true], vec![false]]);
+        picker.press(Key::Toggle);
         assert_eq!(picker.picked(), [vec![false, false], vec![false]]);
 
-        assert_eq!(picker.press(Key::Confirm, 5), Some(true));
-        assert_eq!(picker.press(Key::Cancel, 5), Some(false));
+        picker.press(Key::All);
+        assert_eq!(picker.picked(), [vec![true, true], vec![true]]);
+        picker.press(Key::Nothing);
+        assert_eq!(picker.picked(), [vec![false, false], vec![false]]);
+
+        // Tab goes from show to show, and back.
+        picker.press(Key::NextShow);
+        assert_eq!(picker.row(), Some(Row::Show(1)));
+        picker.press(Key::Down);
+        picker.press(Key::PreviousShow);
+        assert_eq!(picker.row(), Some(Row::Show(1)));
+        picker.press(Key::PreviousShow);
+        assert_eq!(picker.row(), Some(Row::Show(0)));
+
+        assert_eq!(picker.press(Key::Confirm), Some(true));
+        assert_eq!(picker.press(Key::Cancel), Some(false));
+        assert_eq!(picker.press(Key::Back), Some(false));
+    }
+
+    #[test]
+    fn a_search_narrows_the_list_and_keeps_the_picks() {
+        let mut picker = Picker::new(two_shows());
+        picker.press(Key::Toggle);
+        assert_eq!(picker.key(KeyCode::Char('/'), KeyModifiers::NONE), None);
+        let lines = screen(&mut picker, 70, 20);
+        assert!(lines[19].starts_with(" Search: "), "{lines:#?}");
+        // While typing, letters are the search, not keys of the list.
+        for c in "AIR".chars() {
+            assert_eq!(picker.key(KeyCode::Char(c), KeyModifiers::NONE), None);
+        }
+        // Found in a description, whatever the case.
+        assert_eq!(picker.rows, [Row::Show(1), Row::Episode(1, 0)]);
+        let lines = screen(&mut picker, 70, 20);
+        assert!(
+            has(&lines, "Episodes with \u{201c}air\u{201d}"),
+            "{lines:#?}"
+        );
+        assert!(!has(&lines, "Open water"), "{lines:#?}");
+        assert!(has(&lines, " 1 of 1 "), "{lines:#?}");
+
+        // Enter keeps the search; `a` then picks what is shown, no more.
+        picker.key(KeyCode::Enter, KeyModifiers::NONE);
+        picker.key(KeyCode::Char('a'), KeyModifiers::NONE);
+        assert_eq!(picker.picked(), [vec![true, false], vec![true]]);
+        let lines = screen(&mut picker, 70, 20);
+        assert!(lines[19].contains("esc show all again"), "{lines:#?}");
+
+        // Esc shows everything again and does not leave.
+        assert_eq!(picker.key(KeyCode::Esc, KeyModifiers::NONE), None);
+        assert_eq!(picker.rows.len(), 5);
+        assert_eq!(picker.picked(), [vec![true, false], vec![true]]);
+        assert_eq!(picker.key(KeyCode::Esc, KeyModifiers::NONE), Some(false));
+
+        // A search that finds nothing says so.
+        let mut picker = Picker::new(two_shows());
+        picker.key(KeyCode::Char('/'), KeyModifiers::NONE);
+        for c in "zzz".chars() {
+            picker.key(KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        let lines = screen(&mut picker, 70, 20);
+        assert!(has(&lines, "nothing found"), "{lines:#?}");
+        assert!(has(&lines, "No episode matches the search."), "{lines:#?}");
+        // Backspace widens it again.
+        for _ in 0..3 {
+            picker.key(KeyCode::Backspace, KeyModifiers::NONE);
+        }
+        assert_eq!(picker.rows.len(), 5);
     }
 
     #[test]
@@ -637,65 +1064,72 @@ mod tests {
                 .collect(),
         }];
         let mut picker = Picker::new(groups);
-        let height = 12;
-        let page = picker.page(height);
-        assert_eq!(page, 5);
+        let lines = screen(&mut picker, 60, 16);
+        assert!(has(&lines, "Episode 1"), "{lines:#?}");
+        assert!(!has(&lines, "Episode 30"), "{lines:#?}");
+        let page = picker.page;
+        assert!((3..=8).contains(&page), "{page}");
         for _ in 0..3 {
-            picker.press(Key::PageDown, page);
+            picker.press(Key::PageDown);
         }
-        let screen = picker.screen(50, height);
-        assert_eq!(screen.len(), height);
-        let on_cursor: Vec<&Line> = screen
-            .iter()
-            .filter(|line| line.style == Style::Cursor)
-            .collect();
-        assert_eq!(on_cursor.len(), 1);
+        assert_eq!(picker.row(), Some(Row::Episode(0, 3 * page)));
+        let lines = screen(&mut picker, 60, 16);
         assert!(
-            on_cursor[0].text.ends_with("Episode 16"),
-            "{:?}",
-            on_cursor[0]
+            has(&lines, &format!("Episode {}", 3 * page + 1)),
+            "{lines:#?}"
         );
-        picker.press(Key::Last, page);
-        let screen = picker.screen(50, height);
-        assert!(
-            texts(&screen)
-                .iter()
-                .any(|line| line.ends_with("Episode 40"))
-        );
-        picker.press(Key::First, page);
-        let screen = picker.screen(50, height);
-        assert_eq!(screen[1].style, Style::Cursor);
-        assert_eq!(screen[1].text, "Long Show (0 of 40 picked)");
+        picker.press(Key::Last);
+        let lines = screen(&mut picker, 60, 16);
+        assert!(has(&lines, "Episode 40"), "{lines:#?}");
+        assert!(has(&lines, " 40 of 40 "), "{lines:#?}");
+        picker.press(Key::First);
+        let lines = screen(&mut picker, 60, 16);
+        assert!(has(&lines, "\u{25be} Long Show"), "{lines:#?}");
         // Nothing breaks on a tiny or huge screen.
-        for (width, height) in [(1, 1), (10, 3), (20, 5), (400, 200)] {
-            let screen = picker.screen(width, height);
-            assert!(screen.len() <= height.max(1));
+        for (width, height) in [(1, 1), (10, 3), (29, 8), (30, 8), (400, 200)] {
+            let lines = screen(&mut picker, width, height);
+            assert_eq!(lines.len(), usize::from(height));
         }
+        let lines = screen(&mut picker, 20, 5);
+        assert!(has(&lines, "Make the window"), "{lines:#?}");
     }
 
     #[test]
     fn long_titles_and_descriptions_fit_the_screen() {
         let groups = vec![Group {
-            title: "S".repeat(100),
+            title: "A show with a very long name that does not fit the line at all".to_owned(),
             episodes: vec![episode(
-                &"T".repeat(100),
+                "An episode title that is far too long for a narrow terminal window",
                 5,
-                Some(&format!(
-                    "{} https://example.org/{}",
-                    "many words ".repeat(60),
-                    "x".repeat(90)
-                )),
+                Some(&"word ".repeat(400)),
             )],
         }];
         let mut picker = Picker::new(groups);
-        for line in picker.screen(40, 16) {
-            assert!(line.text.width() <= 40, "{:?}", line.text);
+        let lines = screen(&mut picker, 40, 14);
+        assert!(lines.iter().all(|line| line.width() <= 40), "{lines:#?}");
+        assert!(has(&lines, "\u{2026}"), "{lines:#?}");
+        // The description is longer than its panel: it can be scrolled.
+        assert!(has(&lines, "more lines"), "{lines:#?}");
+        let before = screen(&mut picker, 40, 14);
+        for _ in 0..3 {
+            picker.key(KeyCode::Down, KeyModifiers::SHIFT);
         }
-        assert_eq!(fit("abcdef", 4), "abc\u{2026}");
-        assert_eq!(fit("abc", 4), "abc");
-        assert_eq!(wrap("one two three four", 9), ["one two", "three", "four"]);
+        assert_eq!(picker.text_top, 3);
+        assert_ne!(screen(&mut picker, 40, 14), before);
+        // Scrolling stops at the end, and moving on starts at the top again.
+        for _ in 0..1000 {
+            picker.press(Key::TextDown);
+        }
+        let lines = screen(&mut picker, 40, 14);
+        assert!(!has(&lines, "more lines"), "{lines:#?}");
+        assert!(picker.text_top < 400);
+        picker.press(Key::Up);
+        assert_eq!(picker.text_top, 0);
+
+        assert_eq!(wrap("one two three", 8), ["one two", "three"]);
         assert_eq!(wrap("a\n\n\nb", 20), ["a", "", "b"]);
         assert_eq!(wrap("abcdefghijkl", 8), ["abcdefgh", "ijkl"]);
+        assert_eq!(fit("abcdef", 4), "abc\u{2026}");
     }
 
     #[test]
@@ -707,25 +1141,39 @@ mod tests {
         assert_eq!(picker.picked(), [vec![false, false], vec![false]]);
         picker.pick_by_text("1, 3").unwrap();
         assert_eq!(picker.picked(), [vec![true, false], vec![true]]);
-        assert!(picker.pick_by_text("4").is_err());
-        assert!(picker.pick_by_text("0").is_err());
+        let err = picker.pick_by_text("4").unwrap_err().to_string();
+        assert!(err.contains("not a number from 1 to 3"), "{err}");
         assert!(picker.pick_by_text("two").is_err());
     }
 
     #[test]
     fn keys_are_the_usual_ones() {
-        let plain = KeyModifiers::NONE;
-        assert_eq!(key_of(KeyCode::Char(' '), plain), Some(Key::Toggle));
-        assert_eq!(key_of(KeyCode::Down, plain), Some(Key::Down));
-        assert_eq!(key_of(KeyCode::Char('k'), plain), Some(Key::Up));
-        assert_eq!(key_of(KeyCode::Enter, plain), Some(Key::Confirm));
-        assert_eq!(key_of(KeyCode::Char('q'), plain), Some(Key::Cancel));
-        assert_eq!(key_of(KeyCode::Esc, plain), Some(Key::Cancel));
+        let mut picker = Picker::new(two_shows());
+        let none = KeyModifiers::NONE;
+        assert_eq!(picker.key(KeyCode::Char('q'), none), Some(false));
+        assert_eq!(picker.key(KeyCode::Esc, none), Some(false));
+        assert_eq!(picker.key(KeyCode::Enter, none), Some(true));
         assert_eq!(
-            key_of(KeyCode::Char('c'), KeyModifiers::CONTROL),
-            Some(Key::Cancel)
+            picker.key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            Some(false)
         );
-        assert_eq!(key_of(KeyCode::Char('a'), KeyModifiers::CONTROL), None);
-        assert_eq!(key_of(KeyCode::Char('z'), plain), None);
+        assert_eq!(picker.key(KeyCode::Char('z'), none), None);
+        picker.key(KeyCode::Char('j'), none);
+        assert_eq!(picker.row(), Some(Row::Episode(0, 1)));
+        picker.key(KeyCode::Char('k'), none);
+        picker.key(KeyCode::Char(' '), none);
+        assert_eq!(picker.picked()[0], [true, false]);
+        picker.key(KeyCode::Tab, none);
+        assert_eq!(picker.row(), Some(Row::Show(1)));
+        picker.key(KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(picker.row(), Some(Row::Show(0)));
+        picker.key(KeyCode::End, none);
+        assert_eq!(picker.row(), Some(Row::Episode(1, 0)));
+        // Ctrl-C leaves even while the search is being typed.
+        picker.key(KeyCode::Char('/'), none);
+        assert_eq!(
+            picker.key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            Some(false)
+        );
     }
 }
