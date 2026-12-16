@@ -156,7 +156,7 @@ pub fn run(args: SyncArgs, config: &Config) -> anyhow::Result<Outcome> {
     if eject && args.dry_run {
         println!("Would eject {}.", to.display());
     } else if eject {
-        match device::eject(&to) {
+        match device::eject(&to, &mut |line| println!("{line}")) {
             Ok(()) => println!("Ejected {}: it can be unplugged now.", to.display()),
             Err(err) => {
                 not_ejected = 1;

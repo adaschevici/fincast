@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 
@@ -112,21 +113,27 @@ fn block_device(mount: &Path) -> anyhow::Result<OsString> {
     Ok(device.into())
 }
 
-/// Ejects the drive mounted at `mount`, so that it can be unplugged. The
-/// system writes out what it still holds for the drive first.
-pub fn eject(mount: &Path) -> anyhow::Result<()> {
-    let command = eject_command(
-        mount,
-        System::current(),
-        std::env::var_os("FINCAST_EJECT"),
-        || block_device(mount),
-    )?;
+/// How often ejecting is tried: right after copying the system is often
+/// still busy with the drive (writing out, indexing the new files).
+const EJECT_TRIES: u32 = 8;
+
+/// The pause between two tries; `FINCAST_EJECT_PAUSE_MS` shortens it in tests.
+fn eject_pause() -> Duration {
+    let millis = std::env::var("FINCAST_EJECT_PAUSE_MS")
+        .ok()
+        .and_then(|text| text.parse::<u64>().ok())
+        .unwrap_or(3000);
+    Duration::from_millis(millis)
+}
+
+/// One try. `Err` holds what the program said.
+fn eject_once(command: &Eject) -> anyhow::Result<Result<(), String>> {
     let output = Command::new(&command.program)
         .args(&command.args)
         .output()
         .with_context(|| format!("could not run {}", command.program.to_string_lossy()))?;
     if output.status.success() {
-        return Ok(());
+        return Ok(Ok(()));
     }
     // diskutil explains on stdout, udisksctl on stderr.
     let mut said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -135,6 +142,41 @@ pub fn eject(mount: &Path) -> anyhow::Result<()> {
     }
     if said.is_empty() {
         said = format!("{} failed", command.program.to_string_lossy());
+    }
+    Ok(Err(said))
+}
+
+/// Ejects the drive mounted at `mount`, so that it can be unplugged. The
+/// system writes out what it still holds for the drive first. A drive that is
+/// busy is tried again for a while; `say` gets a line when that starts.
+pub fn eject(mount: &Path, say: &mut dyn FnMut(String)) -> anyhow::Result<()> {
+    let command = eject_command(
+        mount,
+        System::current(),
+        std::env::var_os("FINCAST_EJECT"),
+        || block_device(mount),
+    )?;
+    let pause = eject_pause();
+    let mut said = String::new();
+    for attempt in 1..=EJECT_TRIES {
+        match eject_once(&command)? {
+            Ok(()) => return Ok(()),
+            Err(reason) => said = reason,
+        }
+        // Gone all the same (the system takes the mount point away).
+        if !mount.is_dir() {
+            return Ok(());
+        }
+        if attempt == 1 {
+            let wait = pause.as_secs() * u64::from(EJECT_TRIES - 1);
+            say(format!(
+                "The drive is still busy ({}). Trying again for up to {wait} seconds.",
+                said.lines().next().unwrap_or_default()
+            ));
+        }
+        if attempt < EJECT_TRIES {
+            std::thread::sleep(pause);
+        }
     }
     bail!("{said}")
 }

@@ -952,6 +952,7 @@ fn sync_ejects_the_device_when_asked() {
             .command("rss-feed.json")
             .env("FINCAST_CONFIG", &file)
             .env("FINCAST_EJECT", program)
+            .env("FINCAST_EJECT_PAUSE_MS", "20")
             .args(["sync", "--from"])
             .arg(sandbox.out())
             .arg("--to")
@@ -991,9 +992,36 @@ fn sync_ejects_the_device_when_asked() {
     assert_exit(&output, 0);
     assert_eq!(ejected().lines().count(), 2);
 
-    // An eject that fails does not undo the sync, but it is not a success.
+    // A drive that is busy at first (right after copying it often is) is
+    // tried again until it lets go.
+    let busy = sandbox.dir.path().join("busy.sh");
+    let tries = sandbox.dir.path().join("tries.log");
+    std::fs::write(
+        &busy,
+        format!(
+            "#!/bin/sh\nprintf 'x\\n' >> '{tries}'\n\
+             if [ \"$(wc -l < '{tries}')\" -lt 3 ]; then\n\
+             echo 'Volume failed to unmount: in use'\nexit 1\nfi\n",
+            tries = tries.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&busy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let output = sync("", &busy, &["--eject"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("The drive is still busy (Volume failed to unmount: in use)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("it can be unplugged now"), "{stdout}");
+    assert_eq!(std::fs::read_to_string(&tries).unwrap().lines().count(), 3);
+
+    // An eject that keeps failing does not undo the sync, but it is not a
+    // success.
     let output = sync("", Path::new("false"), &["--eject"]);
     assert_exit(&output, 2);
+    assert_eq!(text(&output.stdout).matches("still busy").count(), 1);
     let stderr = text(&output.stderr);
     assert!(stderr.contains("could not eject"), "{stderr}");
     assert!(stderr.contains("Eject the drive yourself"), "{stderr}");
