@@ -189,7 +189,7 @@ names of your output folder are not completed: use the numbers that
 | `--split MIN` | Cut long items into chunks of MIN minutes, named `… (part 03 of 08)`. |
 | `--normalize` | Even out loudness (EBU R128, about -16 LUFS). |
 | `--collection NAME` | Put everything into one folder called NAME. |
-| `--from-file FILE` | Read URLs from a file, one per line. |
+| `--from-file FILE` | Read URLs from a file, one per line; `#` starts a comment. A second address on a line is tried when the first cannot be read. |
 | `--cookies FILE` | Opt in to **your own** cookies for content your account can already see. |
 | `--no-login` | Do not use the logins saved by `fincast login` for this run. |
 | `--force` | Convert again even if the folder's manifest already lists the item. |
@@ -273,6 +273,14 @@ fincast convert --from-file podcasts.txt --since 7d
 
 Use `--followed` with `--since` or `--limit`: without them every episode of
 every show is taken. Run again, only what is new is added.
+
+The library remembers the feed address from the day you followed a show, and
+shows move or end. When there is no feed at an address any more, fincast
+first asks the address itself where it forwards to, then Apple's directory
+for the show's current feed (that is what the second address on a line of
+`fincast shows --links` is for), and tells you the new address so that you can
+put it into your list. A show that has ended fails with a plain message; take
+it off the list.
 
 How it works: the Podcasts app keeps its library in a database in its own
 folder on your Mac (`~/Library/Group Containers/….groups.com.apple.podcasts/Documents/MTLibrary.sqlite`).
