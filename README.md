@@ -218,7 +218,9 @@ after it is written again, so that nothing new lands in front of older files.
 Eject the drive before unplugging it. Otherwise the system warns that it was
 not ejected properly, and files it had not finished writing out can be
 damaged. `fincast sync --eject`
-does it for you when the copying is done (macOS and Linux), and
+does it for you when the copying is done (macOS and Linux). Right after
+copying the system is often still busy with the drive, so fincast tries for
+up to about 20 seconds before it gives up and tells you why.
 `eject = true` in the [configuration](#configuration) makes that the rule;
 `--no-eject` leaves it out for one run.
 
