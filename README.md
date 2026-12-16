@@ -270,6 +270,20 @@ publishers when you convert, as for any link. No Apple account or password is
 involved. The Mac has to have the shows, so the Podcasts app there must be
 signed in with "Sync Library" on if you follow them on another device. macOS
 may ask whether your terminal app may access data from other apps: allow it.
+If you would rather not let the terminal app read other apps' data, copy the
+file yourself: in Finder, open that folder (Go > Go to Folder), copy the files
+whose names start with `MTLibrary.sqlite` into a folder of your own, and name
+the copy:
+
+```
+fincast shows --library ~/podcasts-copy/MTLibrary.sqlite --links > podcasts.txt
+fincast convert --from-file podcasts.txt --since 7d --pick
+```
+
+fincast then reads only your copy, and after the first command not even that:
+the links are in `podcasts.txt`. Do it again when you follow new shows.
+(`FINCAST_APPLE_PODCASTS_LIBRARY` names the copy for `--followed` too.)
+
 Shows that have no public feed (subscriber-only ones) are listed but cannot be
 converted. `fincast shows --all` also lists shows that are in the library
 without being followed.
