@@ -15,7 +15,7 @@ Downloading with yt-dlp stays exactly as it was (`fincast convert`,
 `fincast login` without `--record`). Recording is never chosen for you: you
 ask for it with `fincast record`, or `fincast convert --backend record`.
 
-> **Status: prototype (0.2.17).** Everything except the part that talks to
+> **Status: prototype (0.2.18).** Everything except the part that talks to
 > macOS's sound system is tested. That part, the small recorder program, was
 > written against Apple's documentation and two open-source programs that do
 > the same thing, and checked for syntax and types. On a Mac it has had one
