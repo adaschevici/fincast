@@ -193,10 +193,49 @@ names of your output folder are not completed: use the numbers that
 | `--cookies FILE` | Opt in to **your own** cookies for content your account can already see. |
 | `--no-login` | Do not use the logins saved by `fincast login` for this run. |
 | `--force` | Convert again even if the folder's manifest already lists the item. |
+| `--pick` | Choose the episodes in a list before anything is downloaded (see below). |
 | `--backend auto\|native\|ytdlp\|record` | Which backend to use. `auto` picks yt-dlp (native ones do not exist yet). `record` plays the video in a browser and records it; it is never picked automatically. |
 
 Exit codes: `0` everything worked, `2` some items failed, `3` nothing could be
 converted because it is protected or unsupported, `1` any other error.
+
+### Choosing the episodes yourself
+
+With `--pick`, `convert` first shows what it found and downloads only what
+you tick:
+
+```
+fincast convert --followed --since 7d --pick     # this week's episodes of the shows you follow
+fincast convert https://example.org/feed.xml --pick
+```
+
+```
+Pick episodes: 1 of 3 picked, 42:10 to listen to
+Morning Laps (1 of 2 picked)
+  [x] 2026-12-14    42:10  Open water
+  [ ] 2026-12-07    38:02  Turns
+A Quiet Hour (0 of 1 picked)
+  [ ] 2026-12-12  1:01:30  Breathing
+──────────────────────────────────────────────────────────────────────
+Open water
+What changes when there is no wall to push off from, and how to
+train for it in a pool.
+Up/Down move   Space pick   a all   n none   Enter download   q cancel
+```
+
+The list is grouped by show, a podcast's latest episode on top, each with its
+date and length. Under the list is the description of the episode the cursor
+is on, as the feed gives it. Keys: Up and Down (or `k` and `j`) move, Page
+Up, Page Down, Home and End move further, Space ticks an episode (on a show's
+line: all of its episodes), `a` ticks everything, `n` nothing, Enter starts
+the download, `q` or Esc leaves without downloading anything.
+
+Episodes that are in the output folder already are not listed. A podcast
+shows its 10 latest episodes; `--limit` or `--since` list more or fewer. A
+playlist is listed whole, in its own order. The files are numbered in play
+order as always (oldest first for a podcast), whatever order you ticked them
+in. The list needs a terminal; in a script, set `FINCAST_PICK` to `all`,
+`none` or the numbers of the episodes counted down the list (`1,3,4`).
 
 ### The shows you follow in Apple Podcasts (macOS)
 
@@ -207,6 +246,7 @@ there, so that you do not have to collect links:
 fincast shows                              # the shows you follow, with their feed addresses
 fincast convert --followed --since 7d      # this week's episodes of all of them
 fincast plan --followed --limit 1          # look first: the latest episode of each
+fincast convert --followed --since 7d --pick   # choose from this week's episodes in a list
 ```
 
 To leave some shows out, write the list to a file, delete what you do not
@@ -405,7 +445,8 @@ Environment variables: `FINCAST_TOOLS` (`host` or `container`),
 (the cookies.txt content itself, for CI secrets), `FINCAST_OUTPUT` (default
 output directory, wins over the config file), `FINCAST_CONFIG`, `FINCAST_EJECT`
 (a program that ejects the device for `sync --eject` instead of the system's
-own; it is given the mount point).
+own; it is given the mount point), `FINCAST_PICK` (the picks of
+`convert --pick` where there is no terminal: `all`, `none` or numbers).
 
 ## Development
 
