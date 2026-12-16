@@ -210,25 +210,36 @@ fincast convert https://example.org/feed.xml --pick
 ```
 
 ```
-Pick episodes: 1 of 3 picked, 42:10 to listen to
-Morning Laps (1 of 2 picked)
-  [x] 2026-12-14    42:10  Open water
-  [ ] 2026-12-07    38:02  Turns
-A Quiet Hour (0 of 1 picked)
-  [ ] 2026-12-12  1:01:30  Breathing
-──────────────────────────────────────────────────────────────────────
-Open water
-What changes when there is no wall to push off from, and how to
-train for it in a pool.
-Up/Down move   Space pick   a all   n none   Enter download   q cancel
+ fincast  Pick episodes                           1 of 3 picked · 42:10 to listen to
+╭ Episodes ─────────────────────────────────╮╭ About ────────────────────────────╮
+│▾ Morning Laps                         1/2 ││ Open water                        │
+│  ✓ 2026-12-14    42:10  Open water        ││ Morning Laps · 2026-12-14 · 42:10 │
+│  ○ 2026-12-07    38:02  Turns             ││                                   │
+│▾ A Quiet Hour                         0/1 ││ What changes when there is no     │
+│  ○ 2026-12-12  1:01:30  Breathing         ││ wall to push off from, and how    │
+│                                           ││ to train for it in a pool.        │
+╰─────────────────────────────────── 1 of 3 ╯╰───────────────────────────────────╯
+ ↑↓ move   space pick   enter download   q cancel   / search   tab next show
 ```
 
-The list is grouped by show, a podcast's latest episode on top, each with its
-date and length. Under the list is the description of the episode the cursor
-is on, as the feed gives it. Keys: Up and Down (or `k` and `j`) move, Page
-Up, Page Down, Home and End move further, Space ticks an episode (on a show's
-line: all of its episodes), `a` ticks everything, `n` nothing, Enter starts
-the download, `q` or Esc leaves without downloading anything.
+One panel lists the episodes, grouped by show, a podcast's latest episode on
+top, each with its date and length. The other shows what the feed says about
+the episode the cursor is on. In a narrow window the panels stand one above
+the other. Keys:
+
+| Key | What it does |
+|---|---|
+| Up, Down (or `k`, `j`), Page Up, Page Down, Home, End | Move. |
+| Tab, Shift+Tab | To the next or the previous show. |
+| Space | Pick the episode and go on to the next; on a show's line, pick all of its episodes. |
+| `a`, `n` | Pick everything in the list, or nothing. |
+| `/` | Search: type a word, and the list narrows to the episodes that have it in their title, their show's name or their description. Enter keeps the narrowed list, Esc shows everything again. What you picked stays picked. |
+| Shift+Down, Shift+Up (or `J`, `K`) | Scroll a description that is longer than its panel. |
+| Enter | Download what is picked. |
+| `q`, Esc | Leave without downloading anything. |
+
+The colours are the terminal's own; with `NO_COLOR` set the screen uses bold
+and reverse only.
 
 Before the list appears fincast looks up every link, several at the same
 time (8 unless `FINCAST_LOOKUPS` says another number from 1 to 32).
