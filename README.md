@@ -107,6 +107,7 @@ fincast plan <URL>...        # dry run: show what would be converted, in play or
 fincast convert <URL>...     # download, convert, tag and name
 fincast record <URL>...      # macOS: play the video in a browser and record it instead
 fincast sync                 # make the device match the output folder, in play order
+fincast sync --pick          # choose from a list what goes on the device
 fincast list                 # the output folder in play order, and how the device compares
 fincast move 3 1             # folder 3 plays first (renumbers the names)
 fincast remove 2/1           # delete file 1 of folder 2
@@ -328,6 +329,46 @@ ever removes files it copied itself. If something earlier changed, what comes
 after it is written again, so that nothing new lands in front of older files.
 `--dry-run` shows what would happen; `--rebuild` starts over.
 
+The headphones have no screen and do not say which folder is playing, so a
+device that holds just what you want to hear next is the easiest to use.
+Two options are for that:
+
+```
+fincast sync --pick             # choose what goes on the device
+fincast sync --pick --wipe      # the same, on a device emptied first
+```
+
+`--pick` shows the output folder as a list, the collections with their files:
+
+```
+ fincast  Pick what goes on the headphones          2 of 4 picked · 2:36 to listen to
+╭ Collections ──────────────────────────────╮╭ About ────────────────────────────╮
+│▾ 01 Morning Laps                      1/2 ││ Turns                             │
+│  ✓     1:35  Turns                        ││ 01 Morning Laps · 1:35            │
+│  ○     2:10  Open water                   ││                                   │
+│▾ 02 A Quiet Hour                      1/1 ││ On the headphones now.            │
+│  ✓     1:01  Breathing                    ││                                   │
+│▾ 03 Swim Set                          0/1 ││ File: 001 - Turns.mp3 (0.7 MB)    │
+│  ○     3:20  Long and steady              ││                                   │
+╰─────────────────────────────────── 1 of 4 ╯╰───────────────────────────────────╯
+ ↑↓ move   space pick   enter copy   q cancel   / search   tab next collection
+```
+
+It is the screen of [`convert --pick`](#choosing-the-episodes-yourself) with
+the same keys. What the device holds is ticked when the list opens; the top
+line adds up how long the ticked files play. Enter makes the device hold
+exactly what is ticked: files of fincast's that are no longer ticked leave
+it, a collection with nothing ticked leaves with its folder. `q` changes
+nothing. A plain `fincast sync` afterwards puts everything on again.
+
+`--wipe` empties the device before anything is written: every audio file on
+it is deleted, also what fincast did not copy there, and everything is
+written again in play order. Files that are not audio stay. If files fincast
+did not copy would be deleted, it names them and asks first (`--yes` answers
+for you, `--dry-run` only shows what would happen). `wipe = true` in the
+[configuration](#configuration) makes that the rule; `--no-wipe` leaves it
+out for one run.
+
 Eject the drive before unplugging it. Otherwise the system warns that it was
 not ejected properly, and files it had not finished writing out can be
 damaged. `fincast sync --eject`
@@ -471,6 +512,7 @@ tools = "container"         # run yt-dlp, ffmpeg and Deno in a container (defaul
 browser = "firefox"         # browser for `fincast login` and `fincast record` (default: first one found)
 output = "/Users/me/Swim"   # default output directory
 eject = true                # `fincast sync` ejects the device when it is done (as --eject)
+wipe = true                 # `fincast sync` empties the device before it writes (as --wipe)
 yt_dlp = "/opt/bin/yt-dlp"  # tool paths for "host", if not on PATH
 ffmpeg = "/opt/bin/ffmpeg"
 ffprobe = "/opt/bin/ffprobe"
@@ -482,7 +524,8 @@ Environment variables: `FINCAST_TOOLS` (`host` or `container`),
 output directory, wins over the config file), `FINCAST_CONFIG`, `FINCAST_EJECT`
 (a program that ejects the device for `sync --eject` instead of the system's
 own; it is given the mount point), `FINCAST_PICK` (the picks of
-`convert --pick` where there is no terminal: `all`, `none` or numbers),
+`convert --pick` and `sync --pick` where there is no terminal: `all`, `none`
+or numbers),
 `FINCAST_LOOKUPS` (how many links `plan` and `convert --pick` look up at the
 same time, 8 by default).
 
