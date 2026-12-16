@@ -17,6 +17,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 async-trait.workspace = true
 clap.workspace = true
+clap_complete.workspace = true
 fincast-audio.workspace = true
 fincast-capture.workspace = true
 fincast-core.workspace = true

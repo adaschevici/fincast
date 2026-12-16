@@ -2,10 +2,12 @@
 
 use std::path::PathBuf;
 
-use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum, ValueHint};
+use clap_complete::Shell;
 use fincast_core::{AudioProfile, BackendChoice, Order};
 
 use crate::config::ToolsMode;
+use crate::examples;
 use crate::login::Site;
 
 /// Turn podcasts, YouTube and LinkedIn videos into ordered, tagged MP3
@@ -14,7 +16,13 @@ use crate::login::Site;
 /// For personal offline listening of content you have the right to access.
 /// fincast never circumvents DRM and never works around sign-in or bot checks.
 #[derive(Debug, Parser)]
-#[command(name = "fincast", version, propagate_version = true)]
+#[command(
+    name = "fincast",
+    version,
+    propagate_version = true,
+    arg_required_else_help = true,
+    after_help = examples::first_steps()
+)]
 pub struct Cli {
     /// More logging on stderr (-v: info, -vv: debug).
     #[arg(short, long, action = ArgAction::Count, global = true)]
@@ -39,38 +47,55 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Dry run: show what the URLs resolve to, in play order.
+    #[command(after_help = examples::help("plan"))]
     Plan(PlanArgs),
     /// Download, convert to MP3, tag and name into an output folder.
+    #[command(after_help = examples::help("convert"))]
     Convert(ConvertArgs),
     /// Play YouTube or LinkedIn videos in fincast's own browser and record
     /// them in real time, instead of downloading (macOS; no cookies involved).
     /// The same as `convert --backend record`.
+    #[command(after_help = examples::help("record"))]
     Record(ConvertArgs),
     /// Make the device hold what the output folder holds, in play order.
+    #[command(after_help = examples::help("sync"))]
     Sync(SyncArgs),
     /// Show the output folder in play order, and how the device compares.
-    #[command(visible_alias = "ls")]
+    #[command(visible_alias = "ls", after_help = examples::help("list"))]
     List(ListArgs),
     /// Change the play order: move a folder or a file to a new position.
-    #[command(name = "move", visible_alias = "mv")]
+    #[command(name = "move", visible_alias = "mv", after_help = examples::help("move"))]
     Move(MoveArgs),
     /// Give a folder a new name (its number stays).
+    #[command(after_help = examples::help("rename"))]
     Rename(RenameArgs),
     /// Delete folders or files from the output folder.
-    #[command(visible_alias = "rm")]
+    #[command(visible_alias = "rm", after_help = examples::help("remove"))]
     Remove(RemoveArgs),
     /// Check yt-dlp, ffmpeg, the device and the configuration.
+    #[command(after_help = examples::help("doctor"))]
     Doctor(DoctorArgs),
     /// Update yt-dlp: its own updater on this computer, or a rebuilt image with `--tools container`.
+    #[command(after_help = examples::help("update-ytdlp"))]
     UpdateYtdlp,
     /// Log in to a site in a new, empty browser profile and keep that session's cookies for fincast.
+    #[command(after_help = examples::help("login"))]
     Login(LoginArgs),
     /// Remove a login that `fincast login` saved.
+    #[command(after_help = examples::help("logout"))]
     Logout(LogoutArgs),
     /// Remove what interrupted runs left behind: scratch folders with
     /// downloads, fragments and recordings, temporary browser profiles and
     /// half-written files. Finished MP3s and saved logins stay.
+    #[command(after_help = examples::help("clean"))]
     Clean(CleanArgs),
+    /// Print the script that makes your shell complete fincast's commands,
+    /// options and their values with the Tab key.
+    #[command(after_help = examples::help("completions"))]
+    Completions(CompletionsArgs),
+    /// Show examples: for every command, or for the one you name.
+    #[command(after_help = examples::help("examples"))]
+    Examples(ExamplesArgs),
 }
 
 /// `--profile`
@@ -142,11 +167,11 @@ impl From<OrderArg> for Order {
 #[derive(Debug, Args)]
 pub struct SelectArgs {
     /// Apple Podcasts, YouTube, LinkedIn or podcast RSS feed URLs.
-    #[arg(value_name = "URL")]
+    #[arg(value_name = "URL", value_hint = ValueHint::Url)]
     pub urls: Vec<String>,
 
     /// Also read URLs from a file: one per line, `#` starts a comment.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub from_file: Option<PathBuf>,
 
     /// Which backend resolves and downloads.
@@ -170,7 +195,8 @@ pub struct SelectArgs {
         long,
         value_name = "FILE",
         env = "FINCAST_COOKIES_FILE",
-        hide_env_values = true
+        hide_env_values = true,
+        value_hint = ValueHint::FilePath
     )]
     pub cookies: Option<PathBuf>,
 
@@ -256,7 +282,7 @@ pub struct LoginArgs {
 
     /// Open this page instead of the site's usual login page (for when a
     /// site has moved it). Only the site's own cookies are kept either way.
-    #[arg(long, value_name = "URL")]
+    #[arg(long, value_name = "URL", value_hint = ValueHint::Url)]
     pub start_url: Option<String>,
 
     /// Log in inside a browser profile that fincast keeps on disk for
@@ -281,7 +307,7 @@ pub struct LogoutArgs {
 pub struct CleanArgs {
     /// The output directory to look for half-written files in (default: as
     /// for `convert`).
-    #[arg(short, long, value_name = "DIR")]
+    #[arg(short, long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub output: Option<PathBuf>,
 
     /// Show what would be removed without removing anything.
@@ -296,6 +322,20 @@ pub struct CleanArgs {
     /// for recording, like `fincast logout`.
     #[arg(long)]
     pub logins: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct CompletionsArgs {
+    /// The shell to print the script for.
+    #[arg(value_enum)]
+    pub shell: Shell,
+}
+
+#[derive(Debug, Args)]
+pub struct ExamplesArgs {
+    /// Only the examples of this command.
+    #[arg(value_name = "COMMAND", value_parser = examples::commands())]
+    pub command: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -314,7 +354,7 @@ pub struct ConvertArgs {
     pub select: SelectArgs,
 
     /// Output directory (default: `output` from the config file, else ./fincast-out).
-    #[arg(short, long, value_name = "DIR")]
+    #[arg(short, long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub output: Option<PathBuf>,
 
     /// Output profile (default depends on the source).
@@ -344,11 +384,11 @@ pub struct ConvertArgs {
 #[derive(Debug, Args)]
 pub struct SyncArgs {
     /// The fincast output directory to copy from (default: the convert output directory).
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub from: Option<PathBuf>,
 
     /// The device's mount point, e.g. "/Volumes/SWIM PRO" (default: auto-detect).
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub to: Option<PathBuf>,
 
     /// Show what would be copied without touching the device.
@@ -368,11 +408,11 @@ pub struct ListArgs {
     pub folder: Option<String>,
 
     /// The output directory (default: as for `convert`).
-    #[arg(short, long, value_name = "DIR")]
+    #[arg(short, long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub output: Option<PathBuf>,
 
     /// The device's mount point to compare with (default: auto-detect).
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub to: Option<PathBuf>,
 }
 
@@ -388,7 +428,7 @@ pub struct MoveArgs {
     pub position: u32,
 
     /// The output directory (default: as for `convert`).
-    #[arg(short, long, value_name = "DIR")]
+    #[arg(short, long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub output: Option<PathBuf>,
 }
 
@@ -403,7 +443,7 @@ pub struct RenameArgs {
     pub name: String,
 
     /// The output directory (default: as for `convert`).
-    #[arg(short, long, value_name = "DIR")]
+    #[arg(short, long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub output: Option<PathBuf>,
 }
 
@@ -419,7 +459,7 @@ pub struct RemoveArgs {
     pub yes: bool,
 
     /// The output directory (default: as for `convert`).
-    #[arg(short, long, value_name = "DIR")]
+    #[arg(short, long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub output: Option<PathBuf>,
 }
 

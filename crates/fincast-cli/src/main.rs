@@ -3,12 +3,14 @@
 
 mod args;
 mod clean;
+mod completions;
 mod config;
 mod container;
 mod context;
 mod convert;
 mod device;
 mod doctor;
+mod examples;
 mod library;
 mod login;
 mod outcome;
@@ -40,6 +42,12 @@ fn init_logging(verbose: u8) {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<Outcome> {
+    // These two only print: they work whatever state the configuration is in.
+    match &cli.command {
+        Command::Completions(args) => return completions::run(args),
+        Command::Examples(args) => return Ok(examples::run(args)),
+        _ => {}
+    }
     let mut config = config::Config::load()?;
     if let Some(tools) = cli.tools {
         config.tools = Some(tools);
@@ -67,6 +75,8 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
         Command::Login(args) => login::run(&args, &config),
         Command::Logout(args) => login::logout(&args),
         Command::Clean(args) => clean::run(&args, &config),
+        Command::Completions(args) => completions::run(&args),
+        Command::Examples(args) => Ok(examples::run(&args)),
     }
 }
 
