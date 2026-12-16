@@ -1,0 +1,207 @@
+/* fincast's colours and logo on top of mdBook's own theme.
+ *
+ * Only the "Light" and "Navy" themes are dressed; the other three of mdBook's
+ * are taken off the theme menu below.
+ */
+
+:root {
+    --fincast-navy: #133457;
+    --fincast-deep: #1b5c8a;
+    --fincast-blue: #17a3c7;
+    --fincast-teal: #36bdb7;
+    --fincast-coral: #fa7356;
+    --fincast-foam: #e8f8fb;
+    --content-max-width: 820px;
+    /* Fonts that are on the reader's computer come first: they have the
+     * box-drawing characters, arrows and ticks of the terminal screens shown
+     * in the pages at the same width as the letters, so the frames line up.
+     * mdBook's own Source Code Pro does not have all of them. */
+    --mono-font: Menlo, "DejaVu Sans Mono", "Cascadia Mono", Consolas, "Source Code Pro", monospace, monospace;
+}
+
+.light, html:not(.js) {
+    --bg: #ffffff;
+    --fg: #1c2b3a;
+
+    --sidebar-bg: #133457;
+    --sidebar-fg: #d7e7f2;
+    --sidebar-non-existant: #7f97ad;
+    --sidebar-active: #7fe0d6;
+    --sidebar-spacer: #24486f;
+    --sidebar-header-border-color: #36bdb7;
+
+    --scrollbar: #9db4c7;
+
+    --icons: #6b7f93;
+    --icons-hover: #133457;
+
+    --links: #0f7ea3;
+
+    --inline-code-color: #133457;
+
+    --theme-popup-bg: #ffffff;
+    --theme-popup-border: #c9d8e4;
+    --theme-hover: #e8f8fb;
+
+    --quote-bg: #f1fafc;
+    --quote-border: #b9e4ee;
+
+    --warning-border: #fa7356;
+
+    --table-border-color: #dde8f0;
+    --table-header-bg: #e8f8fb;
+    --table-alternate-bg: #f7fbfd;
+
+    --searchbar-border-color: #9db4c7;
+    --searchbar-bg: #ffffff;
+    --searchbar-fg: #1c2b3a;
+    --searchbar-shadow-color: #b9e4ee;
+    --searchresults-header-fg: #5b7085;
+    --searchresults-border-color: #c9d8e4;
+    --searchresults-li-bg: #e8f8fb;
+    --search-mark-bg: #ffd3c7;
+
+    --footnote-highlight: #17a3c7;
+}
+
+.navy {
+    --bg: #0c2136;
+    --fg: #cfdde9;
+
+    --sidebar-bg: #0a1a2b;
+    --sidebar-fg: #c3d5e4;
+    --sidebar-non-existant: #5f7890;
+    --sidebar-active: #7fe0d6;
+    --sidebar-spacer: #1b3653;
+    --sidebar-header-border-color: #36bdb7;
+
+    --scrollbar: #4d6a85;
+
+    --icons: #7f97ad;
+    --icons-hover: #e8f8fb;
+
+    --links: #4cc3e2;
+
+    --inline-code-color: #d6f3f1;
+
+    --theme-popup-bg: #0a1a2b;
+    --theme-popup-border: #2d4d6c;
+    --theme-hover: #163453;
+
+    --quote-bg: #112b45;
+    --quote-border: #1f456a;
+
+    --warning-border: #fa7356;
+
+    --table-border-color: #1b3653;
+    --table-header-bg: #163453;
+    --table-alternate-bg: #0f2740;
+
+    --searchbar-border-color: #2d4d6c;
+    --searchbar-bg: #112b45;
+    --searchbar-fg: #e8f8fb;
+    --searchbar-shadow-color: #17a3c7;
+    --searchresults-header-fg: #9db4c7;
+    --searchresults-border-color: #2d4d6c;
+    --searchresults-li-bg: #163453;
+    --search-mark-bg: #a8422d;
+
+    --footnote-highlight: #17a3c7;
+}
+
+/* The theme menu: Auto, Light and Navy. */
+.theme-popup li:has(#mdbook-theme-rust),
+.theme-popup li:has(#mdbook-theme-coal),
+.theme-popup li:has(#mdbook-theme-ayu) {
+    display: none;
+}
+
+/* The logo above the table of contents. */
+.sidebar .sidebar-scrollbox::before {
+    content: "";
+    display: block;
+    height: 46px;
+    margin: 6px 0 14px;
+    background: url("../assets/fincast-logo-dark.svg") no-repeat left center / contain;
+}
+
+.sidebar .chapter li.part-title {
+    color: #8fb0c9;
+    font-size: 0.82em;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.menu-title {
+    font-weight: 600;
+    font-size: 2rem;
+    letter-spacing: 0.01em;
+}
+
+.content h1, .content h2, .content h3 {
+    color: var(--fincast-navy);
+}
+.navy .content h1, .navy .content h2, .navy .content h3 {
+    color: var(--fincast-foam);
+}
+.content h2 {
+    margin-block-start: 2em;
+    padding-block-end: 0.25em;
+    border-block-end: 2px solid var(--table-border-color);
+}
+
+.content a:hover {
+    color: var(--fincast-coral);
+}
+
+/* Inline code as a quiet chip; code blocks keep mdBook's highlighting. */
+.content :not(pre) > code {
+    background: var(--table-header-bg);
+    border-radius: 4px;
+    padding: 0.1em 0.35em;
+}
+.content pre > code {
+    border-radius: 8px;
+    line-height: 1.35;
+}
+.light .content pre > code.hljs {
+    background: #f3f8fb;
+}
+.navy .content pre > code.hljs {
+    background: #081726;
+}
+
+.content table {
+    border-radius: 8px;
+    overflow: hidden;
+}
+.content table thead th {
+    text-align: left;
+}
+
+/* The first page: the logo is the heading. Its light and its dark version are
+ * both in the page (GitHub picks one by the "#gh-...-mode-only" ending of the
+ * address); here the theme picks. */
+.content img[src$="#gh-dark-mode-only"],
+.navy .content img[src$="#gh-light-mode-only"] {
+    display: none;
+}
+.navy .content img[src$="#gh-dark-mode-only"] {
+    display: inline;
+}
+.content h1[align="center"] {
+    margin-block: 1.2em 0.2em;
+    border: 0;
+}
+.content h1[align="center"] img {
+    max-width: 80%;
+    height: auto;
+}
+.content h1[align="center"] + p[align="center"] {
+    font-size: 1.15em;
+    color: var(--fincast-deep);
+    margin-block-end: 2.2em;
+}
+.navy .content h1[align="center"] + p[align="center"] {
+    color: #9fd9ea;
+}

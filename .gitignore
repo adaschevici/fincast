@@ -8,3 +8,6 @@ cookies*.txt
 .env
 fincast-out/
 fincast-podcasts/
+
+# the documentation site as built by `mdbook build site`
+/site/book

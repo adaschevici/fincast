@@ -1,0 +1,34 @@
+# The documentation site, built with mdBook from the pages in ../docs:
+#
+#   mdbook serve site --open     preview while editing
+#   mdbook build site            write the site to site/book
+#
+# docs/SUMMARY.md is the table of contents.
+
+[book]
+title = "fincast"
+description = "fincast turns podcasts, YouTube videos and playlists, and LinkedIn videos into ordered, tagged MP3 folders for a Shokz OpenSwim Pro."
+language = "en"
+src = "../docs"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+additional-css = ["theme/fincast.css"]
+no-section-label = true
+# The pages are full of command lines: leave quotes and "--" as they are typed.
+smart-punctuation = false
+# The address of the site below its host, for the "page not found" page. With
+# GitHub Pages that is the repository's name.
+site-url = "/fincast/"
+# Fill these in with the repository's address to get a link to it and a
+# "suggest an edit" button on every page:
+# git-repository-url = "https://github.com/OWNER/fincast"
+# edit-url-template = "https://github.com/OWNER/fincast/edit/main/docs/{path}"
+
+[output.html.playground]
+runnable = false
