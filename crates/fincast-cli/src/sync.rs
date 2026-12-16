@@ -17,7 +17,11 @@
 //! To know what it may remove, `sync` keeps a small record on the device
 //! (`.fincast-sync.json`) of the files it copied, in the order it created
 //! them. Files it did not copy are never deleted, except with `--rebuild`
-//! when they carry the name of a file that has to be copied.
+//! when they carry the name of a file that has to be copied, and with
+//! `--wipe`, which empties the device of audio before anything is written.
+//!
+//! `--pick` shows the output directory on a screen (see [`crate::pick`]) and
+//! puts only what is picked there on the device.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -26,12 +30,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
+use fincast_core::date::Date;
+use fincast_core::manifest::Manifest;
 use serde::{Deserialize, Serialize};
 
 use crate::args::SyncArgs;
 use crate::config::Config;
-use crate::device;
 use crate::outcome::Outcome;
+use crate::{device, library, mp3, pick, sink};
 
 /// The record `sync` keeps in the device's top folder.
 pub const RECORD_FILE: &str = ".fincast-sync.json";
@@ -70,6 +76,21 @@ struct Record {
     /// Folders in creation order; `None` marks a place whose folder has left.
     #[serde(default)]
     folders: Vec<Option<RecordFolder>>,
+}
+
+/// How a sync is to go about it.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Options<'a> {
+    /// Say what would be done without touching the device.
+    pub dry_run: bool,
+    /// Take everything fincast copied off the device and copy it again.
+    pub rebuild: bool,
+    /// Empty the device of audio first, also of what fincast did not copy,
+    /// and write everything again.
+    pub wipe: bool,
+    /// The files that go on the device, as `folder/file`; `None`: all of
+    /// them.
+    pub only: Option<&'a BTreeSet<String>>,
 }
 
 /// What a sync did (or would do with `dry_run`).
@@ -111,22 +132,65 @@ pub struct Preview {
     pub skipped: Vec<String>,
 }
 
+/// The most files `--wipe` names before it asks.
+const NAMED_STRANGERS: usize = 10;
+
 pub fn run(args: SyncArgs, config: &Config) -> anyhow::Result<Outcome> {
     let from = args.from.clone().unwrap_or_else(|| config.output_dir());
+    if args.pick {
+        // Before the device is looked for: without a terminal there is no list.
+        pick::ready()?;
+    }
     let to = match args.to.clone() {
         Some(path) => path,
         None => find_device()?,
     };
     let eject = !args.no_eject && (args.eject || config.eject.unwrap_or(false));
-    let report = sync(&from, &to, args.dry_run, args.rebuild, &mut |line| {
-        println!("{line}")
-    })
-    .map_err(
-        |err| match drive_permission_hint(&err, cfg!(target_os = "macos")) {
+    let wipe = !args.no_wipe && (args.wipe || config.wipe.unwrap_or(false));
+    let explained =
+        |err: anyhow::Error| match drive_permission_hint(&err, cfg!(target_os = "macos")) {
             Some(hint) => anyhow::anyhow!("{err:#}\n{hint}"),
             None => err,
-        },
-    )?;
+        };
+
+    let only = if args.pick {
+        let Some(only) = choose(&from, &to).map_err(explained)? else {
+            println!("Nothing picked, nothing changed on the device.");
+            return Ok(Outcome::default());
+        };
+        Some(only)
+    } else {
+        None
+    };
+    let options = Options {
+        dry_run: args.dry_run,
+        rebuild: args.rebuild,
+        wipe,
+        only: only.as_ref(),
+    };
+    if wipe && !args.dry_run {
+        let strangers = strangers(&from, &to, &options).map_err(explained)?;
+        if !strangers.is_empty() {
+            println!(
+                "--wipe deletes {} from {} that fincast did not copy there:",
+                library::files_word(strangers.len()),
+                to.display()
+            );
+            for name in strangers.iter().take(NAMED_STRANGERS) {
+                println!("  {name}");
+            }
+            if strangers.len() > NAMED_STRANGERS {
+                println!("  and {} more", strangers.len() - NAMED_STRANGERS);
+            }
+            let question = format!("Delete {}?", library::files_word(strangers.len()));
+            if !library::confirmed(&question, args.yes)? {
+                println!("Nothing was changed on the device.");
+                return Ok(Outcome::default());
+            }
+        }
+    }
+    let report =
+        sync_with(&from, &to, &options, &mut |line| println!("{line}")).map_err(explained)?;
 
     let verb = if args.dry_run { "Would copy" } else { "Copied" };
     println!(
@@ -141,8 +205,15 @@ pub fn run(args: SyncArgs, config: &Config) -> anyhow::Result<Outcome> {
         } else {
             "Removed"
         };
+        let why = if wipe {
+            "to start from an empty device"
+        } else if only.is_some() {
+            "that are not picked or had to move"
+        } else {
+            "that left the folder or had to move"
+        };
         println!(
-            "{verb} {} file(s) from the device that left the folder or had to move.",
+            "{verb} {} file(s) from the device {why}.",
             report.removed.len()
         );
     }
@@ -179,6 +250,106 @@ pub fn run(args: SyncArgs, config: &Config) -> anyhow::Result<Outcome> {
         failures: Vec::new(),
         other_failures: report.skipped.len() as u32 + not_ejected,
     })
+}
+
+/// One file of the output directory as `sync --pick` lists it.
+fn listed(
+    folder: &Wanted,
+    file: &RecordFile,
+    manifest: Option<&Manifest>,
+    there: bool,
+) -> pick::Episode {
+    let item = manifest.and_then(|manifest| {
+        manifest
+            .items
+            .iter()
+            .find(|item| item.files.contains(&file.name))
+    });
+    let (_, rest) = library::split_file_number(&file.name);
+    let plain = Path::new(rest).file_stem().map_or_else(
+        || rest.to_owned(),
+        |stem| stem.to_string_lossy().into_owned(),
+    );
+    // The title as the source gave it; the parts of a split episode keep
+    // their own names, which say which part they are.
+    let title = match item {
+        Some(item) if item.files.len() == 1 => item.title.clone(),
+        _ => plain,
+    };
+    let day = |seconds: i64| Date::from_unix(seconds).to_string();
+    let mut text = vec![
+        if there {
+            "On the headphones now.".to_owned()
+        } else {
+            "Not on the headphones.".to_owned()
+        },
+        String::new(),
+        format!("File: {} ({})", file.name, library::human_size(file.size)),
+    ];
+    if let Some(item) = item {
+        if let Some(url) = &item.source_url {
+            text.push(format!("From: {url}"));
+        }
+        if let Some(converted) = item.converted_at {
+            text.push(format!("Converted: {}", day(converted)));
+        }
+    }
+    pick::Episode {
+        title,
+        date: item.and_then(|item| item.published).map(day),
+        seconds: mp3::seconds(&folder.source.join(&file.name)),
+        description: Some(text.join("\n")),
+        picked: there,
+    }
+}
+
+/// Shows the output directory on the picking screen, with what the device
+/// holds picked already. `None`: the user left the screen. Otherwise the
+/// files to have on the device, as `folder/file`.
+fn choose(from: &Path, to: &Path) -> anyhow::Result<Option<BTreeSet<String>>> {
+    check(from, to)?;
+    let (folders, _) = wanted_folders(from, None)?;
+    if folders.is_empty() {
+        bail!(
+            "there is nothing to pick from: {} holds no MP3 files yet (`fincast convert` fills it)",
+            from.display()
+        );
+    }
+    let there = on_device(from, to)?;
+    let name = |folder: &Wanted, file: &RecordFile| format!("{}/{}", folder.name, file.name);
+    let groups = folders
+        .iter()
+        .map(|folder| {
+            // A folder without a readable manifest still lists its files.
+            let manifest = sink::load_manifest(&folder.source).ok().flatten();
+            pick::Group {
+                title: folder.name.clone(),
+                episodes: folder
+                    .files
+                    .iter()
+                    .map(|file| {
+                        let there = there.contains(&name(folder, file));
+                        listed(folder, file, manifest.as_ref(), there)
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    let Some(marks) = pick::choose(groups, pick::HEADPHONES)? else {
+        return Ok(None);
+    };
+    let mut only = BTreeSet::new();
+    let mut all = 0;
+    for (folder, marks) in folders.iter().zip(&marks) {
+        for (file, mark) in folder.files.iter().zip(marks) {
+            all += 1;
+            if *mark {
+                only.insert(name(folder, file));
+            }
+        }
+    }
+    println!("Picked {} of {all} file(s) for the device.", only.len());
+    Ok(Some(only))
 }
 
 /// What to add to an error when macOS keeps the program fincast runs in off
@@ -417,6 +588,8 @@ struct Plan {
     skipped: Vec<String>,
     folders: Vec<FolderState>,
     leaving: Vec<String>,
+    /// Audio on the device that fincast did not copy and `--wipe` deletes.
+    strangers: Vec<String>,
 }
 
 /// Size of a file on the device; remembers the newest modification time seen.
@@ -430,7 +603,10 @@ fn stat(path: &Path, newest: &mut Option<SystemTime>) -> Option<u64> {
 
 /// The folders to put on the device, and whether `from` is a single folder
 /// rather than a whole output directory.
-fn wanted_folders(from: &Path) -> anyhow::Result<(Vec<Wanted>, bool)> {
+fn wanted_folders(
+    from: &Path,
+    only: Option<&BTreeSet<String>>,
+) -> anyhow::Result<(Vec<Wanted>, bool)> {
     let mut folders: Vec<(PathBuf, String)> =
         list(from, |path, name| path.is_dir() && !is_hidden(name))?
             .into_iter()
@@ -452,14 +628,21 @@ fn wanted_folders(from: &Path) -> anyhow::Result<(Vec<Wanted>, bool)> {
     let mut wanted = Vec::new();
     for (source, name) in folders {
         let mut files = Vec::new();
+        let mut any = false;
         for file in mp3_files(&source)? {
+            any = true;
+            if only.is_some_and(|only| !only.contains(&format!("{name}/{file}"))) {
+                continue;
+            }
             let path = source.join(&file);
             let size = std::fs::metadata(&path)
                 .with_context(|| format!("could not read {}", path.display()))?
                 .len();
             files.push(RecordFile { name: file, size });
         }
-        if !files.is_empty() {
+        // A single folder stays the subject of the run when nothing of it
+        // is picked: its files leave the device then.
+        if !files.is_empty() || (single && any) {
             wanted.push(Wanted {
                 name,
                 source,
@@ -474,7 +657,94 @@ fn live_names(files: &[Option<RecordFile>]) -> BTreeSet<&str> {
     files.iter().flatten().map(|f| f.name.as_str()).collect()
 }
 
-fn plan(from: &Path, to: &Path, rebuild: bool) -> anyhow::Result<Plan> {
+/// The audio the device plays, by the ending of the file's name.
+fn is_audio(name: &str) -> bool {
+    const ENDINGS: [&str; 7] = ["mp3", "aac", "m4a", "flac", "wav", "ape", "wma"];
+    !is_hidden(name)
+        && Path::new(name).extension().is_some_and(|ext| {
+            ENDINGS
+                .iter()
+                .any(|ending| ext.eq_ignore_ascii_case(ending))
+        })
+}
+
+/// The audio on a device.
+struct Audio {
+    /// Every audio file, as (folder, file), sorted.
+    files: Vec<(String, String)>,
+    /// The folders that hold any, deepest first.
+    folders: Vec<String>,
+}
+
+/// Every audio file on the device with the folders that hold any. Folders
+/// are given relative to the device, with `/` between the parts; the top
+/// folder is the empty string. Hidden folders and the one Windows keeps on
+/// every drive are left alone.
+fn audio_on(to: &Path) -> anyhow::Result<Audio> {
+    fn walk(
+        to: &Path,
+        folder: &str,
+        files: &mut Vec<(String, String)>,
+        folders: &mut Vec<String>,
+    ) -> anyhow::Result<()> {
+        let dir = if folder.is_empty() {
+            to.to_path_buf()
+        } else {
+            to.join(folder)
+        };
+        let mut inside = Vec::new();
+        let mut found = false;
+        for entry in
+            std::fs::read_dir(&dir).with_context(|| format!("could not read {}", dir.display()))?
+        {
+            let entry = entry.with_context(|| format!("could not read {}", dir.display()))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // Not through links: what they point at is not on the device.
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if !is_hidden(&name) && name != "System Volume Information" {
+                    inside.push(name);
+                }
+            } else if kind.is_file() && is_audio(&name) {
+                files.push((folder.to_owned(), name));
+                found = true;
+            }
+        }
+        inside.sort();
+        let before = folders.len();
+        for name in inside {
+            let below = if folder.is_empty() {
+                name
+            } else {
+                format!("{folder}/{name}")
+            };
+            walk(to, &below, files, folders)?;
+        }
+        if !folder.is_empty() && (found || folders.len() > before) {
+            folders.push(folder.to_owned());
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    let mut folders = Vec::new();
+    walk(to, "", &mut files, &mut folders)?;
+    files.sort();
+    Ok(Audio { files, folders })
+}
+
+/// `folder/file`, or the file alone in the device's top folder.
+fn relative(folder: &str, file: &str) -> String {
+    if folder.is_empty() {
+        file.to_owned()
+    } else {
+        format!("{folder}/{file}")
+    }
+}
+
+/// Both ends of a sync have to be there.
+fn check(from: &Path, to: &Path) -> anyhow::Result<()> {
     if !from.is_dir() {
         bail!(
             "{} is not a directory (run `fincast convert` first, or pass --from)",
@@ -487,7 +757,21 @@ fn plan(from: &Path, to: &Path, rebuild: bool) -> anyhow::Result<Plan> {
             to.display()
         );
     }
-    let (wanted, single) = wanted_folders(from)?;
+    Ok(())
+}
+
+fn plan(from: &Path, to: &Path, options: &Options) -> anyhow::Result<Plan> {
+    // An empty device takes everything anew, whatever was in the way.
+    let rebuild = options.rebuild || options.wipe;
+    check(from, to)?;
+    let (wanted, single) = wanted_folders(from, options.only)?;
+    if single && options.wipe {
+        bail!(
+            "--wipe empties the whole device, and {} is a single collection. Point --from at the \
+             output folder that holds the collections",
+            from.display()
+        );
+    }
     let library_dir = if single {
         from.canonicalize()
             .ok()
@@ -587,8 +871,38 @@ fn plan(from: &Path, to: &Path, rebuild: bool) -> anyhow::Result<Plan> {
         skipped: Vec::new(),
         folders: Vec::new(),
         leaving: Vec::new(),
+        strangers: Vec::new(),
     };
     let mut removals = Vec::new();
+    // Folders to take away once everything in them has gone.
+    let mut emptied = Vec::new();
+    if options.wipe {
+        let known: BTreeSet<(&str, &str)> = slots
+            .iter()
+            .flatten()
+            .flat_map(|folder| {
+                folder
+                    .files
+                    .iter()
+                    .flatten()
+                    .map(|file| (folder.name.as_str(), file.name.as_str()))
+            })
+            .chain(
+                in_the_way
+                    .iter()
+                    .flat_map(|(folder, files)| files.iter().map(|file| (*folder, *file))),
+            )
+            .collect();
+        let audio = audio_on(to)?;
+        for (folder, file) in audio.files {
+            if known.contains(&(folder.as_str(), file.as_str())) {
+                continue;
+            }
+            plan.strangers.push(relative(&folder, &file));
+            removals.push(Action::RemoveFile { folder, file });
+        }
+        emptied = audio.folders;
+    }
     if rebuild {
         for (folder, files) in &in_the_way {
             for file in files {
@@ -713,6 +1027,10 @@ fn plan(from: &Path, to: &Path, rebuild: bool) -> anyhow::Result<Plan> {
         &wanted[first_new..]
     };
     for folder in to_create {
+        if folder.files.is_empty() {
+            // A single folder of which nothing is picked.
+            continue;
+        }
         if blocked(&folder.name) {
             plan.folders.push(FolderState {
                 name: folder.name.clone(),
@@ -780,6 +1098,16 @@ fn plan(from: &Path, to: &Path, rebuild: bool) -> anyhow::Result<Plan> {
         }
     }
 
+    // After the files: a folder goes only when nothing is left in it.
+    for folder in emptied {
+        let listed = removals.iter().any(
+            |action| matches!(action, Action::RemoveFolder { folder: name } if *name == folder),
+        );
+        if !listed {
+            removals.push(Action::RemoveFolder { folder });
+        }
+    }
+
     let removes_files = removals
         .iter()
         .any(|action| matches!(action, Action::RemoveFile { .. }));
@@ -802,7 +1130,7 @@ fn plan(from: &Path, to: &Path, rebuild: bool) -> anyhow::Result<Plan> {
 
 /// What `sync` would do, without touching anything.
 pub fn preview(from: &Path, to: &Path) -> anyhow::Result<Preview> {
-    let plan = plan(from, to, false)?;
+    let plan = plan(from, to, &Options::default())?;
     let to_remove = plan
         .actions
         .iter()
@@ -837,8 +1165,33 @@ fn remove_folder(dir: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// The audio on the device that a sync with these options deletes although
+/// fincast did not copy it: nothing without `wipe`.
+pub fn strangers(from: &Path, to: &Path, options: &Options) -> anyhow::Result<Vec<String>> {
+    Ok(plan(from, to, options)?.strangers)
+}
+
+/// The files of `from` that are on the device as they are, as `folder/file`.
+pub fn on_device(from: &Path, to: &Path) -> anyhow::Result<BTreeSet<String>> {
+    let (wanted, _) = wanted_folders(from, None)?;
+    let mut there = BTreeSet::new();
+    for folder in wanted {
+        for file in folder.files {
+            let size = std::fs::metadata(to.join(&folder.name).join(&file.name))
+                .ok()
+                .filter(|meta| meta.is_file())
+                .map(|meta| meta.len());
+            if size == Some(file.size) {
+                there.insert(format!("{}/{}", folder.name, file.name));
+            }
+        }
+    }
+    Ok(there)
+}
+
 /// Makes `to` hold what `from` (a fincast output directory, or a single
 /// collection folder) holds, reporting each action through `say`.
+#[cfg(test)]
 pub fn sync(
     from: &Path,
     to: &Path,
@@ -846,7 +1199,23 @@ pub fn sync(
     rebuild: bool,
     say: &mut dyn FnMut(String),
 ) -> anyhow::Result<SyncReport> {
-    let plan = plan(from, to, rebuild)?;
+    let options = Options {
+        dry_run,
+        rebuild,
+        ..Options::default()
+    };
+    sync_with(from, to, &options, say)
+}
+
+/// As [`sync`], with every option: only some files, an emptied device.
+pub fn sync_with(
+    from: &Path,
+    to: &Path,
+    options: &Options,
+    say: &mut dyn FnMut(String),
+) -> anyhow::Result<SyncReport> {
+    let dry_run = options.dry_run;
+    let plan = plan(from, to, options)?;
     let mut report = SyncReport {
         already_there: plan.already_there,
         skipped: plan.skipped.clone(),
@@ -877,7 +1246,7 @@ pub fn sync(
     for action in &plan.actions {
         match action {
             Action::RemoveFile { folder, file } => {
-                let relative = format!("{folder}/{file}");
+                let relative = relative(folder, file);
                 say(format!("remove   {relative}"));
                 if !dry_run {
                     match std::fs::remove_file(to.join(folder).join(file)) {
@@ -951,6 +1320,9 @@ pub fn sync(
 
 #[cfg(test)]
 mod tests {
+    use fincast_core::manifest::ManifestItem;
+    use fincast_core::{BackendKind, Collection, CollectionKind, SourceKind};
+
     use super::*;
 
     #[test]
@@ -1395,6 +1767,294 @@ mod tests {
         assert_eq!(report.copied, ["02 Second Show/003 - C.mp3"]);
         assert!(report.removed.is_empty());
         assert_eq!(device_files(to.path()).len(), 6);
+    }
+
+    fn only(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    fn sync_only(from: &Path, to: &Path, names: &[&str]) -> SyncReport {
+        let only = only(names);
+        let options = Options {
+            only: Some(&only),
+            ..Options::default()
+        };
+        sync_with(from, to, &options, &mut |_| {}).unwrap()
+    }
+
+    #[test]
+    fn only_what_is_picked_goes_on_the_device() {
+        let (from, to) = (output(), tempfile::tempdir().unwrap());
+        let report = sync_only(from.path(), to.path(), &[ALL[1], ALL[3]]);
+        assert_eq!(report.copied, [ALL[1], ALL[3]]);
+        assert_eq!(device_files(to.path()), [ALL[1], ALL[3]]);
+        assert_eq!(
+            on_device(from.path(), to.path()).unwrap(),
+            only(&[ALL[1], ALL[3]])
+        );
+
+        // The same pick again changes nothing.
+        let report = sync_only(from.path(), to.path(), &[ALL[1], ALL[3]]);
+        assert!(report.copied.is_empty() && report.removed.is_empty());
+        assert_eq!(report.already_there, 2);
+
+        // Another pick: what is not in it leaves. A file that belongs in
+        // front of one that is there makes that one go again behind it.
+        let report = sync_only(from.path(), to.path(), &[ALL[0], ALL[1], ALL[4]]);
+        assert_eq!(report.copied, [ALL[0], ALL[1], ALL[4]]);
+        assert_eq!(device_files(to.path()), [ALL[0], ALL[1], ALL[4]]);
+        let first = to.path().join(ALL[0]);
+        let second = to.path().join(ALL[1]);
+        assert!(modified(&first) < modified(&second));
+
+        // A collection of which nothing is picked leaves with its folder.
+        let report = sync_only(from.path(), to.path(), &[ALL[4]]);
+        assert_eq!(report.removed.len(), 2);
+        assert_eq!(device_files(to.path()), [ALL[4]]);
+        assert!(!to.path().join("01 First Show").exists());
+
+        // Nothing picked empties the device of what fincast copied.
+        write(&to.path().join("Own/mine.mp3"), b"mine");
+        let report = sync_only(from.path(), to.path(), &[]);
+        assert_eq!(report.removed, [ALL[4]]);
+        assert_eq!(device_files(to.path()), ["Own/mine.mp3"]);
+
+        // Without a pick everything goes on again.
+        let report = run_sync(from.path(), to.path(), false, false);
+        assert_eq!(report.copied, ALL);
+    }
+
+    #[test]
+    fn a_pick_from_a_single_collection_leaves_the_others_alone() {
+        let (from, to) = (output(), tempfile::tempdir().unwrap());
+        run_sync(from.path(), to.path(), false, false);
+        let second = from.path().join("02 Second Show");
+        let report = sync_only(&second, to.path(), &[ALL[4]]);
+        assert_eq!(report.removed, [ALL[3]]);
+        assert_eq!(device_files(to.path()), [ALL[0], ALL[1], ALL[2], ALL[4]]);
+        let report = sync_only(&second, to.path(), &[]);
+        assert_eq!(report.removed, [ALL[4]]);
+        assert_eq!(device_files(to.path()), [ALL[0], ALL[1], ALL[2]]);
+        // On a device that never had it, nothing picked creates nothing.
+        let empty = tempfile::tempdir().unwrap();
+        let report = sync_only(&second, empty.path(), &[]);
+        assert!(report.copied.is_empty());
+        assert!(device_files(empty.path()).is_empty());
+        assert!(!empty.path().join("02 Second Show").exists());
+    }
+
+    /// The audio a wipe looks at, as `folder/file`, sorted.
+    fn audio(to: &Path) -> Vec<String> {
+        audio_on(to)
+            .unwrap()
+            .files
+            .iter()
+            .map(|(folder, file)| relative(folder, file))
+            .collect()
+    }
+
+    /// A device that holds a sync, and audio from elsewhere all over it.
+    fn crowded() -> (tempfile::TempDir, tempfile::TempDir, [&'static str; 5]) {
+        let (from, to) = (output(), tempfile::tempdir().unwrap());
+        run_sync(from.path(), to.path(), false, false);
+        let root = to.path();
+        write(&root.join("loose.MP3"), b"loose");
+        write(&root.join("Old Mix/one.mp3"), b"one");
+        write(&root.join("Old Mix/Deep/two.flac"), b"two");
+        write(&root.join("01 First Show/900 - Mine.m4a"), b"mine");
+        write(&root.join("02 Second Show/001 - A.wav"), b"wav");
+        // None of these is audio the device plays.
+        write(&root.join("Old Mix/Deep/cover.jpg"), b"picture");
+        write(&root.join("manual.pdf"), b"manual");
+        write(&root.join(".Spotlight-V100/store.mp3"), b"hidden");
+        write(&root.join("System Volume Information/x.mp3"), b"windows");
+        write(&root.join("01 First Show/._001 - A.mp3"), b"finder");
+        let strangers = [
+            "01 First Show/900 - Mine.m4a",
+            "02 Second Show/001 - A.wav",
+            "Old Mix/Deep/two.flac",
+            "Old Mix/one.mp3",
+            "loose.MP3",
+        ];
+        (from, to, strangers)
+    }
+
+    #[test]
+    fn a_wipe_empties_the_device_of_audio_and_writes_everything_again() {
+        let (from, to, strangers) = crowded();
+        let wipe = Options {
+            wipe: true,
+            ..Options::default()
+        };
+        // Without --wipe nothing fincast did not copy is touched.
+        assert!(
+            super::strangers(from.path(), to.path(), &Options::default())
+                .unwrap()
+                .is_empty()
+        );
+        let report = run_sync(from.path(), to.path(), false, false);
+        assert!(report.copied.is_empty() && report.removed.is_empty());
+
+        let mut named = super::strangers(from.path(), to.path(), &wipe).unwrap();
+        named.sort();
+        assert_eq!(named, strangers);
+
+        // A dry run says so and leaves everything where it is.
+        let before = device_files(to.path());
+        let dry = Options {
+            dry_run: true,
+            ..wipe
+        };
+        let report = sync_with(from.path(), to.path(), &dry, &mut |_| {}).unwrap();
+        assert_eq!(report.removed.len(), ALL.len() + strangers.len());
+        assert_eq!(report.copied, ALL);
+        assert_eq!(device_files(to.path()), before);
+        assert!(to.path().join("loose.MP3").exists());
+
+        let old = modified(&to.path().join(ALL[0]));
+        std::thread::sleep(Duration::from_millis(20));
+        let mut lines = Vec::new();
+        let report =
+            sync_with(from.path(), to.path(), &wipe, &mut |line| lines.push(line)).unwrap();
+        assert_eq!(report.copied, ALL);
+        assert_eq!(report.already_there, 0);
+        assert_eq!(report.removed.len(), ALL.len() + strangers.len());
+        assert!(
+            lines.contains(&"remove   loose.MP3".to_owned()),
+            "{lines:?}"
+        );
+        // Only fincast's files are left, written anew.
+        assert_eq!(audio(to.path()), ALL);
+        assert!(modified(&to.path().join(ALL[0])) >= old);
+        for gone in ["loose.MP3", "Old Mix/one.mp3", "Old Mix/Deep/two.flac"] {
+            assert!(!to.path().join(gone).exists(), "{gone}");
+        }
+        // What is not audio stays, and with it the folder it is in.
+        for kept in [
+            "manual.pdf",
+            "Old Mix/Deep/cover.jpg",
+            ".Spotlight-V100/store.mp3",
+            "System Volume Information/x.mp3",
+        ] {
+            assert!(to.path().join(kept).exists(), "{kept}");
+        }
+        assert!(
+            lines.contains(&"keep     Old Mix/Deep/ (it holds other files)".to_owned()),
+            "{lines:?}"
+        );
+
+        // Wiped once, there is nothing foreign to ask about any more, and
+        // every wipe still writes everything again.
+        assert!(
+            super::strangers(from.path(), to.path(), &wipe)
+                .unwrap()
+                .is_empty()
+        );
+        let report = sync_with(from.path(), to.path(), &wipe, &mut |_| {}).unwrap();
+        assert_eq!(report.copied, ALL);
+        assert_eq!(audio(to.path()), ALL);
+    }
+
+    #[test]
+    fn a_wipe_with_a_pick_leaves_just_the_pick() {
+        let (from, to, _) = crowded();
+        std::fs::remove_file(to.path().join("manual.pdf")).unwrap();
+        std::fs::remove_file(to.path().join("Old Mix/Deep/cover.jpg")).unwrap();
+        let only = only(&[ALL[2], ALL[3]]);
+        let options = Options {
+            wipe: true,
+            only: Some(&only),
+            ..Options::default()
+        };
+        let report = sync_with(from.path(), to.path(), &options, &mut |_| {}).unwrap();
+        assert_eq!(report.copied, [ALL[2], ALL[3]]);
+        assert_eq!(audio(to.path()), [ALL[2], ALL[3]]);
+        // The folders that held only audio have gone too.
+        assert!(!to.path().join("Old Mix").exists());
+        let folders = list(to.path(), |path, name| path.is_dir() && !is_hidden(name)).unwrap();
+        assert_eq!(
+            folders,
+            [
+                "01 First Show",
+                "02 Second Show",
+                "System Volume Information"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wipe_from_a_single_collection_is_refused() {
+        let (from, to) = (output(), tempfile::tempdir().unwrap());
+        write(&to.path().join("Old Mix/one.mp3"), b"one");
+        let wipe = Options {
+            wipe: true,
+            ..Options::default()
+        };
+        let second = from.path().join("02 Second Show");
+        let error = sync_with(&second, to.path(), &wipe, &mut |_| {}).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("--wipe empties the whole device"),
+            "{error}"
+        );
+        assert!(to.path().join("Old Mix/one.mp3").exists());
+    }
+
+    #[test]
+    fn the_picking_list_shows_titles_lengths_and_what_is_on_the_device() {
+        let from = output();
+        let item = |id: &str, title: &str, files: &[&str]| ManifestItem {
+            id: id.to_owned(),
+            index: 1,
+            title: title.to_owned(),
+            files: files.iter().map(|file| (*file).to_owned()).collect(),
+            published: None,
+            source_url: None,
+            backend: BackendKind::YtDlp,
+            converted_at: None,
+        };
+        let mut manifest = Manifest::new(Collection {
+            id: "show".to_owned(),
+            title: "First Show".to_owned(),
+            author: None,
+            kind: CollectionKind::Feed,
+            source: SourceKind::ApplePodcasts,
+            url: "https://podcast.example/feed".to_owned(),
+        });
+        manifest.record(ManifestItem {
+            published: Some(1_765_670_400),
+            source_url: Some("https://podcast.example/a".to_owned()),
+            converted_at: Some(1_765_756_800),
+            ..item("a", "A: the full title", &["001 - A.mp3"])
+        });
+        manifest.record(item("b", "B", &["002 - B.mp3", "003 - C.mp3"]));
+        let (folders, _) = wanted_folders(from.path(), None).unwrap();
+        let first = &folders[0];
+        let one = listed(first, &first.files[0], Some(&manifest), true);
+        assert_eq!(one.title, "A: the full title");
+        assert_eq!(one.date.as_deref(), Some("2025-12-14"));
+        assert!(one.picked);
+        let text = one.description.unwrap();
+        assert!(text.starts_with("On the headphones now."), "{text}");
+        assert!(text.contains("File: 001 - A.mp3 (1 KB)"), "{text}");
+        assert!(text.contains("From: https://podcast.example/a"), "{text}");
+        assert!(text.contains("Converted: 2025-12-15"), "{text}");
+        // The parts of a split episode go by their own names.
+        let part = listed(first, &first.files[2], Some(&manifest), false);
+        assert_eq!(part.title, "C");
+        assert_eq!((part.date, part.picked), (None, false));
+        assert!(
+            part.description
+                .unwrap()
+                .starts_with("Not on the headphones.")
+        );
+        // Without a manifest the file's name is all there is.
+        let second = &folders[1];
+        let plain = listed(second, &second.files[1], None, false);
+        assert_eq!(plain.title, "B");
+        // These are not real MP3 files, so they have no length.
+        assert_eq!(plain.seconds, None);
     }
 
     #[test]

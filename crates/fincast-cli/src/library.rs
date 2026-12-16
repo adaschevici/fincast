@@ -161,7 +161,7 @@ fn size_of(path: &Path) -> u64 {
     std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
 }
 
-fn files_word(count: usize) -> String {
+pub(crate) fn files_word(count: usize) -> String {
     if count == 1 {
         "1 file".to_owned()
     } else {
@@ -273,7 +273,7 @@ fn print_files(root: &Path, folder: &Folder) {
 }
 
 /// Splits `012 - Title.mp3` into its number and the rest.
-fn split_file_number(name: &str) -> (Option<u32>, &str) {
+pub(crate) fn split_file_number(name: &str) -> (Option<u32>, &str) {
     match name.split_once(" - ") {
         Some((number, rest))
             if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) =>
@@ -465,7 +465,7 @@ pub fn rename(args: &RenameArgs, config: &Config) -> anyhow::Result<Outcome> {
 
 /// Asks before deleting. Without a terminal there is nobody to ask, so the
 /// caller has to pass `--yes`.
-fn confirmed(question: &str, yes: bool) -> anyhow::Result<bool> {
+pub(crate) fn confirmed(question: &str, yes: bool) -> anyhow::Result<bool> {
     if yes {
         return Ok(true);
     }

@@ -13,6 +13,7 @@ mod doctor;
 mod examples;
 mod library;
 mod login;
+mod mp3;
 mod outcome;
 mod pick;
 mod plan;

@@ -221,6 +221,14 @@ pub const TOPICS: &[Topic] = &[
                 "fincast sync --to \"/Volumes/SWIM PRO\"",
             ),
             ex(
+                "Choose from a list which collections and files go on the device",
+                "fincast sync --pick",
+            ),
+            ex(
+                "Empty the device first, then put on it what you choose, and eject",
+                "fincast sync --pick --wipe --eject",
+            ),
+            ex(
                 "Take off everything fincast copied and copy it again",
                 "fincast sync --rebuild",
             ),

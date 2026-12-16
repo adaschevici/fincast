@@ -1,7 +1,10 @@
-//! `fincast convert --pick`: choose episodes on a screen in the terminal.
+//! `fincast convert --pick` and `fincast sync --pick`: choose on a screen in
+//! the terminal.
 //!
 //! The screen has the episodes, grouped by show, in one panel and what the
-//! feed says about the episode under the cursor in another. [`Picker`] is
+//! feed says about the episode under the cursor in another. For `sync` the
+//! groups are the collections of the output directory and the entries their
+//! files; [`Words`] holds what the two screens call things. [`Picker`] is
 //! the screen without a terminal: what a key does and what is drawn (to any
 //! ratatui backend, which is how the tests look at it). [`choose`] puts it
 //! on the real terminal.
@@ -35,6 +38,8 @@ pub struct Episode {
     pub date: Option<String>,
     pub seconds: Option<f64>,
     pub description: Option<String>,
+    /// Whether it is picked when the screen opens.
+    pub picked: bool,
 }
 
 /// A show and its episodes, in the order they are listed.
@@ -43,6 +48,45 @@ pub struct Group {
     pub title: String,
     pub episodes: Vec<Episode>,
 }
+
+/// What a screen calls its things.
+#[derive(Debug, Clone, Copy)]
+pub struct Words {
+    /// Beside the badge in the top line.
+    heading: &'static str,
+    /// The title of the list's panel.
+    list: &'static str,
+    /// One group, and one entry and several: "show", "episode", "episodes".
+    group: &'static str,
+    entry: &'static str,
+    entries: &'static str,
+    /// What Enter does with the picks.
+    confirm: &'static str,
+    /// Shown for an entry that has no text of its own.
+    no_text: &'static str,
+}
+
+/// `convert --pick`: episodes of shows, to download.
+pub const EPISODES: Words = Words {
+    heading: "Pick episodes",
+    list: "Episodes",
+    group: "show",
+    entry: "episode",
+    entries: "episodes",
+    confirm: "download",
+    no_text: "The feed gives no description for this episode.",
+};
+
+/// `sync --pick`: files of collections, to put on the device.
+pub const HEADPHONES: Words = Words {
+    heading: "Pick what goes on the headphones",
+    list: "Collections",
+    group: "collection",
+    entry: "file",
+    entries: "files",
+    confirm: "copy",
+    no_text: "",
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
@@ -223,17 +267,37 @@ pub struct Picker {
     /// How many rows of the list fit the screen (from the last drawing).
     page: usize,
     look: Look,
+    words: Words,
+    /// Whether any entry has a date.
+    dated: bool,
 }
 
 impl Picker {
+    /// The screen for episodes of shows.
+    #[cfg(test)]
     pub fn new(groups: Vec<Group>) -> Picker {
+        Picker::with(groups, EPISODES)
+    }
+
+    pub fn with(groups: Vec<Group>, words: Words) -> Picker {
         let picked = groups
             .iter()
-            .map(|group| vec![false; group.episodes.len()])
+            .map(|group| {
+                group
+                    .episodes
+                    .iter()
+                    .map(|episode| episode.picked)
+                    .collect()
+            })
             .collect();
+        let dated = groups
+            .iter()
+            .any(|group| group.episodes.iter().any(|episode| episode.date.is_some()));
         let mut picker = Picker {
             groups,
             picked,
+            words,
+            dated,
             rows: Vec::new(),
             list: ListState::default(),
             search: String::new(),
@@ -553,7 +617,12 @@ impl Picker {
                 };
                 let date = episode.date.as_deref().unwrap_or("");
                 let time = episode.seconds.map(length).unwrap_or_default();
-                let facts = format!("{date:<10} {time:>8}");
+                // No column of dates where nothing in the list has one.
+                let facts = if self.dated {
+                    format!("{date:<10} {time:>8}")
+                } else {
+                    format!("{time:>8}")
+                };
                 let room = width.saturating_sub(4 + facts.width() + 2);
                 Line::from(vec![
                     Span::raw("  "),
@@ -576,7 +645,10 @@ impl Picker {
         right.push(' ');
         let left = Line::from(vec![
             Span::styled(" fincast ", self.look.badge()),
-            Span::styled(" Pick episodes", Style::new().add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!(" {}", self.words.heading),
+                Style::new().add_modifier(Modifier::BOLD),
+            ),
         ]);
         let style = if picked > 0 {
             self.look.picked()
@@ -589,9 +661,9 @@ impl Picker {
 
     fn draw_list(&mut self, frame: &mut Frame, area: Rect) {
         let title = if self.search.is_empty() {
-            "Episodes".to_owned()
+            self.words.list.to_owned()
         } else {
-            format!("Episodes with \u{201c}{}\u{201d}", self.search)
+            format!("{} with \u{201c}{}\u{201d}", self.words.list, self.search)
         };
         let episodes = self
             .rows
@@ -660,10 +732,7 @@ impl Picker {
                 lines.push(Line::default());
                 match episode.description.as_deref() {
                     Some(text) => lines.extend(wrap(text, width).into_iter().map(Line::from)),
-                    None => lines.push(Line::from(Span::styled(
-                        "The feed gives no description for this episode.",
-                        look.faint(),
-                    ))),
+                    None => lines.push(Line::from(Span::styled(self.words.no_text, look.faint()))),
                 }
             }
             Some(Row::Show(g)) => {
@@ -673,16 +742,25 @@ impl Picker {
                 }
                 let picked = self.picked[g].iter().filter(|mark| **mark).count();
                 lines.push(Line::from(Span::styled(
-                    format!("{picked} of {} episodes picked", group.episodes.len()),
+                    format!(
+                        "{picked} of {} {} picked",
+                        group.episodes.len(),
+                        self.words.entries
+                    ),
                     look.accent(),
                 )));
                 lines.push(Line::default());
-                lines.push(Line::from(
-                    "Space picks or unpicks every episode of this show.",
-                ));
+                let hint = format!(
+                    "Space picks or unpicks every {} of this {}.",
+                    self.words.entry, self.words.group
+                );
+                lines.extend(wrap(&hint, width).into_iter().map(Line::from));
             }
             None => lines.push(Line::from(Span::styled(
-                "No episode matches the search. Esc shows all again.",
+                format!(
+                    "No {} matches the search. Esc shows all again.",
+                    self.words.entry
+                ),
                 look.faint(),
             ))),
         }
@@ -728,14 +806,15 @@ impl Picker {
         } else {
             ("esc", "show all again")
         };
+        let next = format!("next {}", self.words.group);
         // The most needed first: what does not fit the line is left out.
         let keys = [
             ("\u{2191}\u{2193}", "move"),
             ("space", "pick"),
-            ("enter", "download"),
+            ("enter", self.words.confirm),
             leave,
             ("/", "search"),
-            ("tab", "next show"),
+            ("tab", next.as_str()),
             ("a", "all"),
             ("n", "none"),
         ];
@@ -761,7 +840,10 @@ impl Picker {
         let area = frame.area();
         if area.width < 30 || area.height < 8 {
             frame.render_widget(
-                Paragraph::new("Make the window larger to pick episodes."),
+                Paragraph::new(format!(
+                    "Make the window larger to pick {}.",
+                    self.words.entries
+                )),
                 area,
             );
             return;
@@ -809,14 +891,14 @@ pub fn ready() -> anyhow::Result<()> {
     }
     bail!(
         "--pick shows its list in a terminal, and this is not one. Without a terminal, set \
-         {CHOICE_VARIABLE} to `all`, `none` or the numbers of the episodes (1,3,4)."
+         {CHOICE_VARIABLE} to `all`, `none` or the numbers of the entries down the list (1,3,4)."
     )
 }
 
 /// Shows the list and lets the user pick. `None`: the user left without
 /// picking. Otherwise, for every group, which of its episodes are picked.
-pub fn choose(groups: Vec<Group>) -> anyhow::Result<Option<Vec<Vec<bool>>>> {
-    let mut picker = Picker::new(groups);
+pub fn choose(groups: Vec<Group>, words: Words) -> anyhow::Result<Option<Vec<Vec<bool>>>> {
+    let mut picker = Picker::with(groups, words);
     if let Ok(choice) = std::env::var(CHOICE_VARIABLE) {
         picker.pick_by_text(&choice)?;
         return Ok(Some(picker.picked().to_vec()));
@@ -857,6 +939,7 @@ mod tests {
             date: Some("2026-12-14".to_owned()),
             seconds: Some(f64::from(minutes) * 60.0),
             description: description.map(str::to_owned),
+            picked: false,
         }
     }
 
@@ -949,6 +1032,65 @@ mod tests {
             &lines,
             "Space picks or unpicks every episode of this show."
         ));
+    }
+
+    #[test]
+    fn the_screen_for_the_headphones_speaks_of_collections_and_files() {
+        let file = |title: &str, picked: bool| Episode {
+            title: title.to_owned(),
+            date: None,
+            seconds: Some(600.0),
+            description: Some("On the headphones now.\n\nFile: 001 - One.mp3 (5 MB)".to_owned()),
+            picked,
+        };
+        let groups = vec![
+            Group {
+                title: "01 Design Talks".to_owned(),
+                episodes: vec![file("One", true), file("Two", false)],
+            },
+            Group {
+                title: "02 Swim Set".to_owned(),
+                episodes: vec![file("Warm up", true)],
+            },
+        ];
+        let mut picker = Picker::with(groups, HEADPHONES);
+        // What the device holds is picked when the screen opens.
+        assert_eq!(picker.picked(), [vec![true, false], vec![true]]);
+        let lines = screen(&mut picker, 80, 20);
+        assert!(
+            lines[0].starts_with(" fincast  Pick what goes on the headphones"),
+            "{lines:#?}"
+        );
+        assert!(
+            lines[0].ends_with("2 of 3 picked \u{b7} 20:00 to listen to"),
+            "{lines:#?}"
+        );
+        assert!(
+            lines[1].starts_with("\u{256d} Collections \u{2500}"),
+            "{lines:#?}"
+        );
+        assert!(has(&lines, "\u{25be} 01 Design Talks"), "{lines:#?}");
+        // Nothing here has a date, so there is no column for one.
+        assert!(has(&lines, "  \u{2713}    10:00  One"), "{lines:#?}");
+        assert!(has(&lines, "  \u{25cb}    10:00  Two"), "{lines:#?}");
+        assert!(has(&lines, "On the headphones now."), "{lines:#?}");
+        assert!(has(&lines, "File: 001 - One.mp3 (5 MB)"), "{lines:#?}");
+        assert!(lines[19].contains("enter copy   q cancel"), "{lines:#?}");
+        assert!(lines[19].contains("tab next collection"), "{lines:#?}");
+
+        picker.press(Key::Up);
+        let lines = screen(&mut picker, 80, 20);
+        assert!(has(&lines, "1 of 2 files picked"), "{lines:#?}");
+        assert!(
+            has(
+                &lines,
+                "Space picks or unpicks every file of this collection."
+            ),
+            "{lines:#?}"
+        );
+        // Typed picks replace what was picked at the start.
+        picker.pick_by_text("2").unwrap();
+        assert_eq!(picker.picked(), [vec![false, true], vec![false]]);
     }
 
     #[test]

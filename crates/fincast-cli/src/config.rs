@@ -35,6 +35,9 @@ pub struct Config {
     /// `true`: `fincast sync` ejects the device when it is done, as with
     /// `--eject`.
     pub eject: Option<bool>,
+    /// `true`: `fincast sync` empties the device before it writes, as with
+    /// `--wipe`.
+    pub wipe: Option<bool>,
     /// Path to yt-dlp.
     pub yt_dlp: Option<PathBuf>,
     /// Path to ffmpeg.
@@ -137,6 +140,8 @@ mod tests {
         assert_eq!(config.eject, None);
         assert_eq!(Config::parse("eject = true\n").unwrap().eject, Some(true));
         assert!(Config::parse("eject = \"yes\"\n").is_err());
+        assert_eq!(config.wipe, None);
+        assert_eq!(Config::parse("wipe = true\n").unwrap().wipe, Some(true));
     }
 
     #[test]

@@ -452,6 +452,27 @@ pub struct SyncArgs {
     /// Do not eject the device, whatever the config file says.
     #[arg(long)]
     pub no_eject: bool,
+
+    /// Choose what goes on the device from a list of the collections and
+    /// their files. What the device holds is ticked when the list opens;
+    /// what is not ticked when you press Enter leaves the device.
+    #[arg(long)]
+    pub pick: bool,
+
+    /// Empty the device first: delete every audio file on it, also what
+    /// fincast did not copy there (it names those and asks), then write
+    /// everything again in play order. `wipe = true` in the config file does
+    /// the same for every sync.
+    #[arg(long, overrides_with = "no_wipe")]
+    pub wipe: bool,
+
+    /// Do not empty the device, whatever the config file says.
+    #[arg(long)]
+    pub no_wipe: bool,
+
+    /// With --wipe: delete without asking.
+    #[arg(short, long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Args)]

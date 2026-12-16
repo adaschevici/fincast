@@ -1288,6 +1288,144 @@ fn the_shows_followed_in_apple_podcasts_are_listed_and_converted() {
     assert!(text(&output.stderr).contains("is not there"));
 }
 
+/// `sync --pick` and `--wipe`: the device holds what was picked, and with
+/// `--wipe` nothing else that plays.
+#[test]
+fn sync_puts_what_is_picked_on_an_emptied_device() {
+    let sandbox = Sandbox::new();
+    for (name, bytes) in [
+        ("01 Talks/001 - One.mp3", "one"),
+        ("01 Talks/002 - Two.mp3", "two"),
+        ("02 Swim Set/001 - Warm up.mp3", "warm up"),
+    ] {
+        let path = sandbox.out().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    let device = sandbox.dir.path().join("SWIM PRO");
+    std::fs::create_dir_all(device.join("Old Mix")).unwrap();
+    std::fs::write(device.join("Old Mix/Song.mp3"), b"old").unwrap();
+    std::fs::write(device.join("loose.wav"), b"loose").unwrap();
+    std::fs::write(device.join("manual.pdf"), b"manual").unwrap();
+    let sync = |choice: Option<&str>, extra: &[&str]| {
+        let mut command = sandbox.command("rss-feed.json");
+        if let Some(choice) = choice {
+            command.env("FINCAST_PICK", choice);
+        }
+        command
+            .args(["sync", "--from"])
+            .arg(sandbox.out())
+            .arg("--to")
+            .arg(&device)
+            .args(extra)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let on_device = || {
+        let mut names = Vec::new();
+        for folder in ["01 Talks", "02 Swim Set", "Old Mix"] {
+            if device.join(folder).is_dir() {
+                for file in files_in(&device.join(folder)) {
+                    names.push(format!("{folder}/{file}"));
+                }
+            }
+        }
+        names
+    };
+
+    // No terminal and no picks given: said before anything is touched.
+    let output = sync(None, &["--pick"]);
+    assert_exit(&output, 1);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("--pick shows its list in a terminal, and this is not one"),
+        "{stderr}"
+    );
+
+    // Files 1 and 3 down the list; what else is on the device stays.
+    let output = sync(Some("1,3"), &["--pick"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("Picked 2 of 3 file(s) for the device."),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Copied 2 file(s)"), "{stdout}");
+    assert_eq!(
+        on_device(),
+        [
+            "01 Talks/001 - One.mp3",
+            "02 Swim Set/001 - Warm up.mp3",
+            "Old Mix/Song.mp3"
+        ]
+    );
+
+    // Another pick: what is no longer picked leaves the device.
+    let output = sync(Some("2"), &["--pick"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("Removed 2 file(s) from the device that are not picked or had to move."),
+        "{stdout}"
+    );
+    assert_eq!(on_device(), ["01 Talks/002 - Two.mp3", "Old Mix/Song.mp3"]);
+
+    // --wipe names what it would delete that fincast did not copy, and
+    // without a terminal it wants --yes for that.
+    let output = sync(Some("1,2"), &["--pick", "--wipe"]);
+    assert_exit(&output, 1);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("--wipe deletes 2 files from") && stdout.contains("  Old Mix/Song.mp3"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("  loose.wav"), "{stdout}");
+    assert!(text(&output.stderr).contains("pass --yes"));
+    assert_eq!(on_device(), ["01 Talks/002 - Two.mp3", "Old Mix/Song.mp3"]);
+
+    // A dry run does not ask and does not touch.
+    let output = sync(Some("1,2"), &["--pick", "--wipe", "--dry-run"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("remove   Old Mix/Song.mp3"), "{stdout}");
+    assert!(stdout.contains("Would copy 2 file(s)"), "{stdout}");
+    assert!(
+        stdout.contains("Would remove 3 file(s) from the device to start from an empty device."),
+        "{stdout}"
+    );
+    assert_eq!(on_device(), ["01 Talks/002 - Two.mp3", "Old Mix/Song.mp3"]);
+
+    let output = sync(Some("1,2"), &["--pick", "--wipe", "--yes"]);
+    assert_exit(&output, 0);
+    assert_eq!(
+        on_device(),
+        ["01 Talks/001 - One.mp3", "01 Talks/002 - Two.mp3"]
+    );
+    assert!(!device.join("Old Mix").exists());
+    assert!(!device.join("loose.wav").exists());
+    assert!(device.join("manual.pdf").exists(), "not audio: it stays");
+
+    // `wipe = true` in the config file does the same for every sync;
+    // nothing foreign is left, so nothing is asked.
+    let config = sandbox.dir.path().join("config.toml");
+    std::fs::write(&config, "wipe = true\n").unwrap();
+    let output = sandbox
+        .command("rss-feed.json")
+        .env("FINCAST_CONFIG", &config)
+        .args(["sync", "--from"])
+        .arg(sandbox.out())
+        .arg("--to")
+        .arg(&device)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("Copied 3 file(s)"), "{stdout}");
+    assert!(stdout.contains("Removed 2 file(s) from the device to start from an empty device."));
+}
+
 /// `sync --eject` with a stand-in for the system's eject program.
 #[test]
 fn only_the_picked_episodes_are_downloaded() {

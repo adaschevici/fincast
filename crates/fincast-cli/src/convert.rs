@@ -300,12 +300,16 @@ impl Job<'_> {
                             date: item.published_date().map(|date| date.to_string()),
                             seconds: item.duration_secs,
                             description: item.description.clone(),
+                            picked: false,
                         }
                     })
                     .collect(),
             })
             .collect();
-        let Some(picked) = self.progress.pause(|| pick::choose(groups))? else {
+        let Some(picked) = self
+            .progress
+            .pause(|| pick::choose(groups, pick::EPISODES))?
+        else {
             return Ok(None);
         };
 
