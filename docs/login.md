@@ -36,7 +36,7 @@ fincast doctor                                              # lists saved logins
 A download made with your account's cookies is still something a site can
 notice and hold against the account. On a Mac there is a route with no cookies
 in it: `fincast record` plays the video in a browser and records it
-([record.md](record.md)). By default it keeps no login at all: each run plays
+([Recording instead of downloading](record.md)). By default it keeps no login at all: each run plays
 in a new, empty browser profile, you sign in inside the window, and the
 profile is deleted when the run ends.
 

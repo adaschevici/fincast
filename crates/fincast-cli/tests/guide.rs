@@ -261,7 +261,7 @@ fn fincast_tells_the_shell_what_can_come_next() {
     );
 }
 
-/// In a real fish, switched on the way the README says. Runs where fish is
+/// In a real fish, switched on the way docs/completion.md says. Runs where fish is
 /// installed; elsewhere there is nothing to ask.
 #[test]
 fn fish_completes_once_the_line_is_sourced() {

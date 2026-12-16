@@ -78,7 +78,7 @@ the folder as it is.
 ## How `sync` gets the play order right
 
 The headphones do not sort by file name. Shokz says so without saying what
-they do instead; see [device-notes.md](device-notes.md) for what is known.
+they do instead; see [Device notes](device-notes.md) for what is known.
 `fincast sync` therefore:
 
 1. writes folders and files strictly one after the other, in name order, each
@@ -113,7 +113,7 @@ To know which files are its own, `sync` keeps a small file on the headphones,
 
 The headphones have no screen and do not announce folders, and skipping
 between folders with the buttons depends on the firmware (see
-[device-notes.md](device-notes.md)). It is easier to keep on them only what
+[Device notes](device-notes.md)). It is easier to keep on them only what
 you want to hear next. `fincast sync --pick` shows the output folder as a
 list, the collections with their files, with what the headphones hold ticked
 already. Tick and untick, press Enter, and the headphones hold exactly what

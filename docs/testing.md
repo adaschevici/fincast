@@ -8,7 +8,7 @@ With Docker running and fincast installed (`cargo install --path crates/fincast-
 bash scripts/smoke-test.sh
 ```
 
-It uses the tools-in-a-container setup ([container.md](container.md)), needs
+It uses the tools-in-a-container setup ([Keeping the tools in a container](container.md)), needs
 no account and downloads no real content: the "podcast" it converts is served
 from your own machine out of `fixtures/`. Each check ends in `PASS`, `FAIL` or
 `SKIP`, with a summary at the end.
@@ -51,12 +51,12 @@ Things worth trying, one at a time:
 - a Spotify link, which must be refused with an explanation (exit code 3).
 
 If YouTube answers that it wants a sign-in, that is YouTube, not a bug:
-see [login.md](login.md).
+see [A separate login for fincast](login.md).
 
 ## Recording (on the Mac)
 
 `fincast record` plays a video in a browser and records it instead of
-downloading it ([record.md](record.md)). None of the part that talks to macOS
+downloading it ([Recording instead of downloading](record.md)). None of the part that talks to macOS
 has been run yet, so these are worth doing in order, stopping at the first one
 that goes wrong:
 
@@ -102,9 +102,9 @@ Send the whole output when reporting a failure; it contains no secrets.
 
 ## After that
 
-- The headphones themselves: [device-notes.md](device-notes.md) lists what to
+- The headphones themselves: [Device notes](device-notes.md) lists what to
   check on the real device (play order above all).
-- The separate login: [login.md](login.md) has its own short checklist.
-- Recording: [record.md](record.md) lists what is still untried on a Mac.
+- The separate login: [A separate login for fincast](login.md) has its own short checklist.
+- Recording: [Recording instead of downloading](record.md) lists what is still untried on a Mac.
 - For developers: `cargo test --workspace` runs the offline test suite, and
   `FINCAST_REQUIRE_FFMPEG=1` makes missing ffmpeg a failure instead of a skip.

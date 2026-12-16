@@ -127,7 +127,7 @@ fincast binary, so the image can be built from any folder.
 | Deno | Pinned release from GitHub, checked against its SHA-256. |
 
 The image is built on your machine and stays there. fincast does not publish
-images; if you publish one, read [licensing.md](licensing.md) first.
+images; if you publish one, read [Licensing](licensing.md) first.
 
 ## Limits
 
@@ -158,4 +158,4 @@ It turns `-o DIR`, `--from DIR`, `--to DIR`, `--from-file FILE` and
 settings. The trade-off is the reverse of the above: nothing but Docker is
 needed, but fincast's own file writing, including the copy to the headphones,
 goes through Docker's file sharing, which is untested on a real device
-(see [device-notes.md](device-notes.md)).
+(see [Device notes](device-notes.md)).
