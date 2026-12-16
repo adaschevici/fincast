@@ -1,0 +1,117 @@
+name: Docs
+
+# Builds the documentation website from docs/ with mdBook (site/book.toml).
+# Every pull request that touches the pages gets a build, so a page that does
+# not build is noticed before it is merged.
+#
+# Publishing is off until you switch it on, because a website is public even
+# when the repository is not:
+#   1. Settings > Pages > Build and deployment > Source: "GitHub Actions".
+#   2. Settings > Secrets and variables > Actions > Variables: add
+#      FINCAST_PUBLISH_DOCS with the value true.
+# From then on every push to main that changes the pages publishes them, and
+# "Run workflow" on the Actions tab publishes them at once.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "site/**"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - "site/**"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  # A newer pull request build replaces an older one; a publication that has
+  # started is left to finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The version of mdBook and the SHA-256 of its Linux x86_64 archive from
+  # https://github.com/rust-lang/mdBook/releases. Change both together.
+  MDBOOK_VERSION: "0.5.4"
+  MDBOOK_SHA256: 3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.publish.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install mdBook
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/mdbook.tar.gz"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --output "$archive" \
+            "https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${MDBOOK_SHA256}  ${archive}" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/mdbook"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/mdbook"
+          echo "$RUNNER_TEMP/mdbook" >> "$GITHUB_PATH"
+
+      - name: Publish this build?
+        id: publish
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SWITCH: ${{ vars.FINCAST_PUBLISH_DOCS }}
+        run: |
+          if [ "$EVENT" != "pull_request" ] && [ "$REF" = "refs/heads/main" ] && [ "$SWITCH" = "true" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "Building only. See the top of .github/workflows/docs.yml for how to publish." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Ask GitHub Pages for the site's address
+        id: pages
+        if: steps.publish.outputs.publish == 'true'
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Build the site
+        env:
+          BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          PUBLISH: ${{ steps.publish.outputs.publish }}
+        run: |
+          set -euo pipefail
+          if [ "$PUBLISH" = "true" ]; then
+            # The address below the host ("/fincast/", or "/" with a domain of
+            # its own), which the "page not found" page needs.
+            export MDBOOK_OUTPUT__HTML__SITE_URL="${BASE_PATH}/"
+          fi
+          mdbook build site
+
+      - name: Hand the site to GitHub Pages
+        if: steps.publish.outputs.publish == 'true'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site/book
+
+  publish:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish with GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
