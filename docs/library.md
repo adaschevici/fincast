@@ -38,7 +38,7 @@ fincast move 2/5 1           # file 5 of folder 2 plays first in its folder
 fincast rename 2 "Morning"   # a new name; the number stays
 fincast remove 2/1           # delete one file (asks first; --yes skips the question)
 fincast remove 3             # delete a whole folder
-fincast sync                 # make the headphones match
+fincast sync --eject         # make the headphones match, then eject them
 ```
 
 A folder or file is named by **its number in `fincast list`**, by its name,

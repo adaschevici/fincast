@@ -213,8 +213,19 @@ and files strictly in name order, one at a time, gives each a later timestamp
 than the one before, and takes off what you removed from the folder. It only
 ever removes files it copied itself. If something earlier changed, what comes
 after it is written again, so that nothing new lands in front of older files.
-`--dry-run` shows what would happen; `--rebuild` starts over. Eject the drive
-safely before unplugging.
+`--dry-run` shows what would happen; `--rebuild` starts over.
+
+Eject the drive before unplugging it. Otherwise the system warns that it was
+not ejected properly, and files it had not finished writing out can be
+damaged. `fincast sync --eject`
+does it for you when the copying is done (macOS and Linux), and
+`eject = true` in the [configuration](#configuration) makes that the rule;
+`--no-eject` leaves it out for one run.
+
+On macOS the first sync can fail with "Operation not permitted": the system
+keeps programs off removable drives until you allow it. Switch on "Removable
+Volumes" for your terminal app under System Settings > Privacy & Security >
+Files and Folders and run the sync again.
 
 How the device really orders files is the one thing fincast cannot check for
 you. Please see [docs/device-notes.md](docs/device-notes.md).
@@ -344,6 +355,7 @@ profile = "speech"          # default --profile
 tools = "container"         # run yt-dlp, ffmpeg and Deno in a container (default "host")
 browser = "firefox"         # browser for `fincast login` and `fincast record` (default: first one found)
 output = "/Users/me/Swim"   # default output directory
+eject = true                # `fincast sync` ejects the device when it is done (as --eject)
 yt_dlp = "/opt/bin/yt-dlp"  # tool paths for "host", if not on PATH
 ffmpeg = "/opt/bin/ffmpeg"
 ffprobe = "/opt/bin/ffprobe"
@@ -352,7 +364,9 @@ ffprobe = "/opt/bin/ffprobe"
 Environment variables: `FINCAST_TOOLS` (`host` or `container`),
 `FINCAST_YTDLP`, `FINCAST_FFMPEG`, `FINCAST_FFPROBE` (tool paths), `FINCAST_COOKIES_FILE` (same as `--cookies`), `FINCAST_COOKIES`
 (the cookies.txt content itself, for CI secrets), `FINCAST_OUTPUT` (default
-output directory, wins over the config file), `FINCAST_CONFIG`.
+output directory, wins over the config file), `FINCAST_CONFIG`, `FINCAST_EJECT`
+(a program that ejects the device for `sync --eject` instead of the system's
+own; it is given the mount point).
 
 ## Development
 

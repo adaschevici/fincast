@@ -26,8 +26,16 @@ items off (and correct them) as you verify.
       front, sync, and check that it plays first.
 - [ ] **The record file is ignored.** `sync` keeps `.fincast-sync.json` in the
       device's top folder. Check that the device does not stumble over it.
-- [ ] **Volume label is `SWIM PRO`** and the mount point is `/Volumes/SWIM PRO`
+- [x] **Volume label is `SWIM PRO`** and the mount point is `/Volumes/SWIM PRO`
       on macOS. `fincast doctor` and `fincast sync` (without `--to`) rely on it.
+      Seen on macOS 27 in December 2026: `fincast sync` found the device by
+      itself. The first sync failed with "Operation not permitted" until
+      "Removable Volumes" was switched on for the terminal app (System
+      Settings > Privacy & Security > Files and Folders); it worked right
+      after, without restarting the terminal.
+- [ ] **`fincast sync --eject`** ejects the device (`diskutil eject` on macOS,
+      `udisksctl unmount` on Linux) so that the system does not warn about a
+      drive that was not ejected properly. Not yet tried on a real device.
 - [ ] **Folder skipping** (hold Volume + or - for about 2 seconds) moves between
       fincast's `NN Name` folders in number order.
 - [ ] **64 kbps mono MP3 at 44.1 kHz plays** and seeks correctly (the `speech`
