@@ -13,7 +13,9 @@ use fincast_core::{
 
 use crate::args::ConvertArgs;
 use crate::config::Config;
-use crate::context::{COOKIES_PREFIX, Session, arrange_options, collect_urls, now_unix};
+use crate::context::{
+    COOKIES_PREFIX, Session, arrange_options, collect_urls, now_unix, take_followed,
+};
 use crate::outcome::Outcome;
 use crate::progress::Progress;
 use crate::record::{RecordSetup, TRACKS_PREFIX, Tracks};
@@ -35,7 +37,8 @@ struct Job<'a> {
     progress: &'a Progress,
 }
 
-pub async fn run(args: ConvertArgs, config: &Config) -> anyhow::Result<Outcome> {
+pub async fn run(mut args: ConvertArgs, config: &Config) -> anyhow::Result<Outcome> {
+    take_followed(&mut args.select)?;
     let urls = collect_urls(&args.select)?;
     let options = arrange_options(&args.select)?;
     let profile = match (args.profile, &config.profile) {

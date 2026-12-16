@@ -413,6 +413,15 @@ pub fn arrange_options(select: &SelectArgs) -> Result<ArrangeOptions> {
 }
 
 /// URLs from the command line and from `--from-file`.
+/// Replaces `--followed` by the links of the shows followed in Apple
+/// Podcasts, once, before anything else looks at the URLs.
+pub fn take_followed(select: &mut SelectArgs) -> anyhow::Result<()> {
+    if std::mem::take(&mut select.followed) {
+        select.urls.extend(crate::shows::followed_links()?);
+    }
+    Ok(())
+}
+
 pub fn collect_urls(select: &SelectArgs) -> anyhow::Result<Vec<String>> {
     let mut urls = select.urls.clone();
     if let Some(file) = &select.from_file {
@@ -421,7 +430,10 @@ pub fn collect_urls(select: &SelectArgs) -> anyhow::Result<Vec<String>> {
         urls.extend(parse_url_file(&text));
     }
     if urls.is_empty() {
-        bail!("no URLs given (pass them as arguments or with --from-file FILE)");
+        bail!(
+            "no URLs given (pass them as arguments, with --from-file FILE, or use --followed for \
+             the shows you follow in Apple Podcasts)"
+        );
     }
     Ok(urls)
 }

@@ -5,10 +5,11 @@ use fincast_core::{AudioProfile, CollectionKind, Plan};
 
 use crate::args::PlanArgs;
 use crate::config::Config;
-use crate::context::{Session, arrange_options, collect_urls};
+use crate::context::{Session, arrange_options, collect_urls, take_followed};
 use crate::outcome::Outcome;
 
-pub async fn run(args: PlanArgs, config: &Config) -> anyhow::Result<Outcome> {
+pub async fn run(mut args: PlanArgs, config: &Config) -> anyhow::Result<Outcome> {
+    take_followed(&mut args.select)?;
     let urls = collect_urls(&args.select)?;
     let options = arrange_options(&args.select)?;
     let session = Session::new(config, &args.select, None)?;

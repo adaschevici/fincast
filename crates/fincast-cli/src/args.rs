@@ -72,6 +72,10 @@ pub enum Command {
     /// Delete folders or files from the output folder.
     #[command(visible_alias = "rm", after_help = examples::help("remove"))]
     Remove(RemoveArgs),
+    /// List the shows you follow in Apple Podcasts, with their feed
+    /// addresses (macOS: read from the Podcasts app's library on this Mac).
+    #[command(after_help = examples::help("shows"))]
+    Shows(ShowsArgs),
     /// Check yt-dlp, ffmpeg, the device and the configuration.
     #[command(after_help = examples::help("doctor"))]
     Doctor(DoctorArgs),
@@ -174,6 +178,12 @@ pub struct SelectArgs {
     /// Also read URLs from a file: one per line, `#` starts a comment.
     #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub from_file: Option<PathBuf>,
+
+    /// Also take every show you follow in Apple Podcasts (macOS; see
+    /// `fincast shows`). Use it with --since or --limit, or every episode of
+    /// every show is taken.
+    #[arg(long)]
+    pub followed: bool,
 
     /// Which backend resolves and downloads.
     #[arg(long, value_enum, default_value_t)]
@@ -323,6 +333,19 @@ pub struct CleanArgs {
     /// for recording, like `fincast logout`.
     #[arg(long)]
     pub logins: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ShowsArgs {
+    /// Also list the shows that are in the library without being followed.
+    #[arg(long)]
+    pub all: bool,
+
+    /// Print the list as a file for `--from-file`: one link per line, the
+    /// title above it. Save it, delete the shows you do not want, and
+    /// convert from it.
+    #[arg(long)]
+    pub links: bool,
 }
 
 #[derive(Debug, Args)]

@@ -17,6 +17,7 @@ mod outcome;
 mod plan;
 mod progress;
 mod record;
+mod shows;
 mod sink;
 mod sync;
 
@@ -70,6 +71,7 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
         Command::Move(args) => library::move_to(&args, &config),
         Command::Rename(args) => library::rename(&args, &config),
         Command::Remove(args) => library::remove(&args, &config),
+        Command::Shows(args) => shows::run(&args),
         Command::Doctor(args) => doctor::run(&args, &config).await,
         Command::UpdateYtdlp => doctor::update_ytdlp(&config).await,
         Command::Login(args) => login::run(&args, &config),

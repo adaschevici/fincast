@@ -927,6 +927,127 @@ fn convert_then_sync_puts_files_on_the_device_in_order() {
     );
 }
 
+/// A stand-in for the library of the Podcasts app.
+fn podcasts_library(dir: &Path) -> PathBuf {
+    let path = dir.join("MTLibrary.sqlite");
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE ZMTPODCAST (Z_PK INTEGER PRIMARY KEY, ZTITLE VARCHAR, ZAUTHOR VARCHAR, \
+             ZFEEDURL VARCHAR, ZSTORECOLLECTIONID INTEGER, ZSUBSCRIBED INTEGER);
+             INSERT INTO ZMTPODCAST VALUES
+               (1, 'Morning Laps', 'Pool Radio', 'https://example.org/laps.xml', 1234567890, 1),
+               (2, 'A Quiet Hour', NULL, 'https://example.org/quiet.xml', NULL, 1),
+               (3, 'Played Once', 'Somebody', 'https://example.org/once.xml', 1234567891, 0),
+               (4, 'Nowhere', NULL, NULL, NULL, 1);",
+        )
+        .unwrap();
+    path
+}
+
+#[test]
+fn the_shows_followed_in_apple_podcasts_are_listed_and_converted() {
+    let sandbox = Sandbox::new();
+    let library = podcasts_library(sandbox.dir.path());
+    let run = |args: &[&str]| {
+        sandbox
+            .command("rss-feed.json")
+            .env("FINCAST_APPLE_PODCASTS_LIBRARY", &library)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let output = run(&["shows"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.starts_with(
+            "Shows you follow in Apple Podcasts (3):\n  A Quiet Hour\n    https://example.org/quiet.xml\n  Morning Laps (Pool Radio)\n    https://example.org/laps.xml\n  Nowhere\n    no public feed address in the library\n"
+        ),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("Played Once"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "1 more is in the library without being followed: `fincast shows --all` lists it too."
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("fincast convert --followed --since 7d"),
+        "{stdout}"
+    );
+
+    let output = run(&["shows", "--all"]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("Shows in the Apple Podcasts library (4):"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  Played Once (Somebody) [not followed]\n"),
+        "{stdout}"
+    );
+
+    // The list as a file that --from-file reads.
+    let output = run(&["shows", "--links"]);
+    assert_exit(&output, 0);
+    let links = sandbox.dir.path().join("podcasts.txt");
+    std::fs::write(&links, &output.stdout).unwrap();
+    let output = sandbox
+        .command("rss-feed.json")
+        .args(["plan", "--limit", "1", "--from-file"])
+        .arg(&links)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let asked = std::fs::read_to_string(sandbox.log()).unwrap();
+    assert!(asked.contains("https://example.org/quiet.xml"), "{asked}");
+    assert!(asked.contains("https://example.org/laps.xml"), "{asked}");
+    assert!(!asked.contains("once.xml"), "{asked}");
+    std::fs::remove_file(sandbox.log()).unwrap();
+
+    // --followed takes the same shows without a file, read once.
+    let output = run(&["plan", "--followed", "--limit", "1"]);
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert_eq!(
+        stderr
+            .matches(
+                "2 shows you follow in Apple Podcasts (1 more has no public feed and is left out)."
+            )
+            .count(),
+        1,
+        "{stderr}"
+    );
+    let asked = std::fs::read_to_string(sandbox.log()).unwrap();
+    assert!(asked.contains("https://example.org/quiet.xml"), "{asked}");
+    assert!(asked.contains("https://example.org/laps.xml"), "{asked}");
+    assert!(!asked.contains("once.xml"), "{asked}");
+
+    // The library itself is untouched, and nothing is left next to it.
+    let beside: Vec<String> = files_in(sandbox.dir.path())
+        .into_iter()
+        .filter(|name| name.starts_with("MTLibrary"))
+        .collect();
+    assert_eq!(beside, ["MTLibrary.sqlite"]);
+
+    // No library: a clear word instead of a guess.
+    let output = sandbox
+        .command("rss-feed.json")
+        .env(
+            "FINCAST_APPLE_PODCASTS_LIBRARY",
+            sandbox.dir.path().join("missing.sqlite"),
+        )
+        .args(["convert", "--followed"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    assert!(text(&output.stderr).contains("is not there"));
+}
+
 /// `sync --eject` with a stand-in for the system's eject program.
 #[test]
 fn sync_ejects_the_device_when_asked() {

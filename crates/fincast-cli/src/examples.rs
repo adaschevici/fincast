@@ -68,6 +68,24 @@ pub const TOPICS: &[Topic] = &[
         ],
     },
     Topic {
+        command: "shows",
+        task: "Take the shows you follow in Apple Podcasts (macOS)",
+        examples: &[
+            ex(
+                "The shows you follow, with their feed addresses",
+                "fincast shows",
+            ),
+            ex(
+                "The same as a file of links, to delete the shows you do not want from",
+                "fincast shows --links > podcasts.txt",
+            ),
+            ex(
+                "Everything in the library, also what you do not follow",
+                "fincast shows --all",
+            ),
+        ],
+    },
+    Topic {
         command: "convert",
         task: "Download and convert to MP3",
         examples: &[
@@ -78,6 +96,10 @@ pub const TOPICS: &[Topic] = &[
             ex(
                 "What a feed published in the last seven days",
                 "fincast convert https://example.org/feed.xml --since 7d",
+            ),
+            ex(
+                "This week's episodes of every show you follow in Apple Podcasts (macOS)",
+                "fincast convert --followed --since 7d",
             ),
             ex(
                 "A YouTube playlist, into a folder with the name you want",
