@@ -21,10 +21,13 @@ pub async fn run(mut args: PlanArgs, config: &Config) -> anyhow::Result<Outcome>
     // order the links were given in.
     let mut lookups = std::pin::pin!(session.resolve_all(&urls, |_| {}));
     while let Some((url, result)) = lookups.next().await {
+        for note in session.take_notes() {
+            eprintln!("{note}");
+        }
         match result {
             Ok(mut plan) => {
                 for warning in arrange(&mut plan, &options) {
-                    eprintln!("warning: {warning}");
+                    eprintln!("warning: {}: {warning}", plan.collection.title);
                 }
                 outcome.succeeded += 1;
                 plans.push(plan);

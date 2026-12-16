@@ -1,7 +1,8 @@
 //! Shared setup for commands: tool locations, cookies, the backend router and
 //! URL resolution.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -15,6 +16,7 @@ use fincast_core::{
     SourceRef, SpotifyKind, Unsupported, source,
 };
 use fincast_sources::apple::{ITUNES_BASE_URL, ItunesClient};
+use fincast_sources::forward::Forwards;
 use fincast_ytdlp::YtDlp;
 use futures_util::stream::{self, Stream, StreamExt};
 use tempfile::{NamedTempFile, TempDir};
@@ -209,6 +211,13 @@ pub struct Session {
     /// Scratch space for downloads and transcodes; removed on exit.
     pub work: TempDir,
     itunes: ItunesClient,
+    /// Asks a feed address where it forwards to.
+    forwards: Forwards,
+    /// For the links that have one: the address to try when the link
+    /// cannot be read.
+    alternates: HashMap<String, String>,
+    /// What the user should know about links that were found elsewhere.
+    notes: RefCell<Vec<String>>,
     _cookies: Cookies,
     /// The recorder, when this run can record.
     recorder: Option<Rc<Recorder>>,
@@ -314,6 +323,9 @@ impl Session {
             tools,
             work,
             itunes,
+            forwards: Forwards::new()?,
+            alternates: collect_alternates(select),
+            notes: RefCell::new(Vec::new()),
             _cookies: cookies,
             recorder,
         })
@@ -365,9 +377,52 @@ impl Session {
             .filter(|recorder| recorder.splits_tracks())
     }
 
-    /// Resolves one URL the user gave into a plan.
+    /// Resolves one URL the user gave into a plan. A feed that is not at
+    /// its address any more is looked for where the address forwards to,
+    /// and then where Apple's directory says the show is now.
     pub async fn resolve(&self, url: &str) -> Result<Plan> {
         let source = source::classify(url)?;
+        let error = match self.resolve_source(&source, None).await {
+            Err(error) if source.kind == SourceRef::Other && may_have_moved(&error) => error,
+            other => return other,
+        };
+        if let Some(moved) = self.forwards.follow(&source.url).await
+            && let Ok(plan) = self.router.resolve(&moved).await
+        {
+            self.note(format!(
+                "note: {url} has moved to {moved}; put the new address into your list"
+            ));
+            return Ok(plan);
+        }
+        if let Some(alternate) = self.alternates.get(url)
+            && let Ok(page) = source::classify(alternate)
+            && let Ok(plan) = self.resolve_source(&page, Some(&source.url)).await
+        {
+            self.note(format!(
+                "note: {url} no longer works; \"{}\" was found through {alternate} instead. Put \
+                 that address into your list",
+                plan.collection.title
+            ));
+            return Ok(plan);
+        }
+        Err(match error {
+            Error::Unavailable(detail) => Error::Unavailable(format!(
+                "there is no feed at this address any more, and no forward to a new one. The \
+                 show has ended or moved: take it off your list, or put its current address \
+                 there ({detail})"
+            )),
+            other => other,
+        })
+    }
+
+    /// Resolves a classified link. `dead_feed` is a feed address that is
+    /// known not to work: a show whose directory entry still names it is
+    /// not looked up again.
+    async fn resolve_source(
+        &self,
+        source: &source::Source,
+        dead_feed: Option<&str>,
+    ) -> Result<Plan> {
         match &source.kind {
             SourceRef::Spotify { kind, .. } => Err(spotify_refusal(*kind)),
             SourceRef::ApplePodcast {
@@ -378,6 +433,12 @@ impl Session {
                 // publisher's public RSS feed, like a podcast app would.
                 self.require_backend_for_lookup()?;
                 let show = self.itunes.lookup_show(show_id).await?;
+                if dead_feed == Some(show.feed_url.as_str()) {
+                    return Err(Error::Unavailable(format!(
+                        "Apple's directory names the same address for \"{}\"",
+                        show.title
+                    )));
+                }
                 tracing::info!(show = %show.title, feed = %show.feed_url, "using the show's public RSS feed");
                 let mut plan = self.router.resolve(&show.feed_url).await?;
                 plan.collection = Collection {
@@ -394,6 +455,15 @@ impl Session {
         }
     }
 
+    fn note(&self, text: String) {
+        self.notes.borrow_mut().push(text);
+    }
+
+    /// What was noted about links since the last call, for the user to read.
+    pub fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut *self.notes.borrow_mut())
+    }
+
     fn require_backend_for_lookup(&self) -> Result<()> {
         if self.router.choice() == BackendChoice::Native {
             return Err(Unsupported::NotYet(
@@ -405,6 +475,12 @@ impl Session {
         }
         Ok(())
     }
+}
+
+/// Whether a failed lookup is one that a feed at another address could
+/// explain: the address is gone, or what answers there is not a feed.
+fn may_have_moved(error: &Error) -> bool {
+    matches!(error, Error::Unavailable(_) | Error::Backend { .. })
 }
 
 fn spotify_refusal(kind: SpotifyKind) -> Error {
@@ -471,7 +547,12 @@ pub fn arrange_options(select: &SelectArgs) -> Result<ArrangeOptions> {
 /// Podcasts, once, before anything else looks at the URLs.
 pub fn take_followed(select: &mut SelectArgs) -> anyhow::Result<()> {
     if std::mem::take(&mut select.followed) {
-        select.urls.extend(crate::shows::followed_links()?);
+        for (link, alternate) in crate::shows::followed_links()? {
+            if let Some(alternate) = alternate {
+                select.alternates.push((link.clone(), alternate));
+            }
+            select.urls.push(link);
+        }
     }
     Ok(())
 }
@@ -481,7 +562,7 @@ pub fn collect_urls(select: &SelectArgs) -> anyhow::Result<Vec<String>> {
     if let Some(file) = &select.from_file {
         let text = std::fs::read_to_string(file)
             .with_context(|| format!("could not read {}", file.display()))?;
-        urls.extend(parse_url_file(&text));
+        urls.extend(parse_url_file(&text).into_iter().map(|(url, _)| url));
     }
     if urls.is_empty() {
         bail!(
@@ -492,15 +573,36 @@ pub fn collect_urls(select: &SelectArgs) -> anyhow::Result<Vec<String>> {
     Ok(urls)
 }
 
-fn parse_url_file(text: &str) -> Vec<String> {
+/// For the links that have one: the address to try when the link cannot
+/// be read. They come from `--followed` and from the second address on a
+/// line of the `--from-file` file.
+fn collect_alternates(select: &SelectArgs) -> HashMap<String, String> {
+    let mut alternates: HashMap<String, String> = select.alternates.iter().cloned().collect();
+    if let Some(text) = select
+        .from_file
+        .as_ref()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+    {
+        for (url, alternate) in parse_url_file(&text) {
+            if let Some(alternate) = alternate {
+                alternates.insert(url, alternate);
+            }
+        }
+    }
+    alternates
+}
+
+/// The links of a `--from-file` file: one per line, `#` starts a comment.
+/// A second address on a line is the one to try when the first cannot be
+/// read.
+fn parse_url_file(text: &str) -> Vec<(String, Option<String>)> {
     text.lines()
-        .map(|line| {
-            line.split_once('#')
-                .map_or(line, |(before, _)| before)
-                .trim()
+        .filter_map(|line| {
+            let line = line.split_once('#').map_or(line, |(before, _)| before);
+            let mut words = line.split_whitespace();
+            let url = words.next()?;
+            Some((url.to_owned(), words.next().map(str::to_owned)))
         })
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
         .collect()
 }
 
@@ -532,9 +634,29 @@ mod tests {
     #[test]
     fn url_files_skip_comments_and_blank_lines() {
         let text = "# my feeds\nhttps://a.example/feed.xml\n\n  https://b.example/feed.xml  # daily\n#https://c.example\n";
+        let urls: Vec<String> = parse_url_file(text)
+            .into_iter()
+            .map(|(url, _)| url)
+            .collect();
+        assert_eq!(
+            urls,
+            ["https://a.example/feed.xml", "https://b.example/feed.xml"]
+        );
+    }
+
+    #[test]
+    fn a_second_address_on_a_line_is_the_one_to_try_next() {
+        let text = "https://a.example/feed.xml https://podcasts.apple.com/podcast/id1  # show\n\
+                    https://b.example/feed.xml\n";
         assert_eq!(
             parse_url_file(text),
-            ["https://a.example/feed.xml", "https://b.example/feed.xml"]
+            [
+                (
+                    "https://a.example/feed.xml".to_owned(),
+                    Some("https://podcasts.apple.com/podcast/id1".to_owned())
+                ),
+                ("https://b.example/feed.xml".to_owned(), None),
+            ]
         );
     }
 

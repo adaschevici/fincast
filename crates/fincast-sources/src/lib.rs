@@ -7,3 +7,5 @@
 
 #[cfg(feature = "podcast")]
 pub mod apple;
+#[cfg(feature = "podcast")]
+pub mod forward;

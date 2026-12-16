@@ -138,7 +138,11 @@ pub async fn run(mut args: ConvertArgs, config: &Config) -> anyhow::Result<Outco
     } else {
         for url in &urls {
             progress.status(format!("resolving {url}"));
-            let mut plan = match session.resolve(url).await {
+            let resolved = session.resolve(url).await;
+            for note in session.take_notes() {
+                progress.line(note);
+            }
+            let mut plan = match resolved {
                 Ok(plan) => plan,
                 Err(error) => {
                     if let Some(stop) = session.stop_for(&error) {
@@ -151,7 +155,7 @@ pub async fn run(mut args: ConvertArgs, config: &Config) -> anyhow::Result<Outco
                 }
             };
             for warning in arrange(&mut plan, &options) {
-                progress.line(format!("warning: {warning}"));
+                progress.line(format!("warning: {}: {warning}", plan.collection.title));
             }
             let result = match session.track_recorder() {
                 // The page is recorded as it plays on; every song is converted
@@ -221,6 +225,9 @@ impl Job<'_> {
         waiting(0);
         let mut lookups = std::pin::pin!(self.session.resolve_all(urls, waiting));
         while let Some((url, result)) = lookups.next().await {
+            for note in self.session.take_notes() {
+                self.progress.line(note);
+            }
             let mut plan = match result {
                 Ok(plan) => plan,
                 Err(error) => {
@@ -239,7 +246,8 @@ impl Job<'_> {
                 shortened |= plan.items.len() > PICK_LATEST;
             }
             for warning in arrange(&mut plan, &options) {
-                self.progress.line(format!("warning: {warning}"));
+                self.progress
+                    .line(format!("warning: {}: {warning}", plan.collection.title));
             }
             if !self.force {
                 let folder = self.open(plan.collection.clone())?;

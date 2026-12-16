@@ -91,8 +91,12 @@ impl Sandbox {
             .env("FAKE_YTDLP_JSON", fixture("ytdlp").join(json_fixture))
             .env("FAKE_YTDLP_MEDIA_DIR", fixture("audio"))
             .env("FAKE_YTDLP_LOG", self.log())
-            // Anything that slipped through to the network would fail fast.
-            .env("FINCAST_ITUNES_URL", "http://127.0.0.1:9");
+            // Anything that slipped through to the network would fail fast:
+            // nothing listens where the lookups and every other host go.
+            .env("FINCAST_ITUNES_URL", "http://127.0.0.1:9")
+            .env("HTTP_PROXY", "http://127.0.0.1:9")
+            .env("HTTPS_PROXY", "http://127.0.0.1:9")
+            .env("NO_PROXY", "127.0.0.1,localhost");
         command
     }
 
@@ -565,6 +569,114 @@ fn serve_lookup_once(body: &'static str) -> String {
         }
     });
     format!("http://{address}")
+}
+
+/// A local web server: for each path, the status line, extra header lines
+/// and body it answers with. Other paths answer 404.
+fn serve_pages(pages: Vec<(&'static str, &'static str, String)>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = [0u8; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..read]).into_owned();
+            let asked = request.split_whitespace().nth(1).unwrap_or("/");
+            let path = asked.split('?').next().unwrap_or(asked);
+            let (head, body) = pages
+                .iter()
+                .find(|(page, _, _)| *page == path)
+                .map_or(("404 Not Found\r\n", String::new()), |(_, head, body)| {
+                    (*head, body.clone())
+                });
+            let response = format!(
+                "HTTP/1.1 {head}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    format!("http://{address}")
+}
+
+#[test]
+fn a_feed_that_moved_or_ended_is_looked_for_elsewhere() {
+    let sandbox = Sandbox::new();
+    let lookup = include_str!("../../../fixtures/itunes/lookup-show.json");
+    let site = serve_pages(vec![
+        // A show that changed its host left a forward behind.
+        (
+            "/moved.xml",
+            "302 Found\r\nLocation: /new-home.xml\r\n",
+            String::new(),
+        ),
+        ("/new-home.xml", "200 OK\r\n", "<rss/>".to_owned()),
+        // Apple's directory knows where another show is now.
+        (
+            "/lookup",
+            "200 OK\r\nContent-Type: text/javascript\r\n",
+            lookup.to_owned(),
+        ),
+    ]);
+    // yt-dlp finds nothing at the old addresses.
+    let run = |args: &[&str]| {
+        sandbox
+            .command("rss-feed.json")
+            .env("FINCAST_ITUNES_URL", &site)
+            .env(
+                "FAKE_YTDLP_ERROR",
+                "[generic] feed: Unable to download webpage: HTTP Error 404: Not Found",
+            )
+            .env("FAKE_YTDLP_ERROR_MATCH", "moved.xml")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let moved = format!("{site}/moved.xml");
+    let output = run(&["plan", &moved]);
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains(&format!("note: {moved} has moved to {site}/new-home.xml")),
+        "{stderr}"
+    );
+    assert!(text(&output.stdout).contains("Fincast Fixture Show"));
+
+    // Nothing forwards and nobody knows better: said plainly.
+    let ended = format!("{site}/ended-moved.xml");
+    let output = run(&["plan", &ended]);
+    assert_exit(&output, 1);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains("there is no feed at this address any more"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("HTTP Error 404"), "{stderr}");
+
+    // With the show's page at Apple on the same line of the links file,
+    // Apple's directory is asked where the show is now.
+    let links = sandbox.dir.path().join("links.txt");
+    std::fs::write(
+        &links,
+        format!("# A show\n{ended} https://podcasts.apple.com/podcast/id1200361736\n"),
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(sandbox.log());
+    let output = run(&["plan", "--from-file", links.to_str().unwrap()]);
+    assert_exit(&output, 0);
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "note: {ended} no longer works; \"Fixture Publisher Daily\" was found through \
+             https://podcasts.apple.com/podcast/id1200361736 instead"
+        )),
+        "{stderr}"
+    );
+    let log = std::fs::read_to_string(sandbox.log()).unwrap();
+    assert!(log.contains("https://feeds.example.org/daily.xml"), "{log}");
+    assert!(text(&output.stdout).contains("Fixture Publisher Daily"));
 }
 
 #[test]

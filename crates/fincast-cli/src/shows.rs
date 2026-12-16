@@ -45,6 +45,17 @@ impl Show {
             .filter(|id| *id > 0)
             .map(|id| format!("https://podcasts.apple.com/podcast/id{id}"))
     }
+
+    /// Where to ask for the show's feed when the address in the library no
+    /// longer works: its page at Apple, whose directory knows the current
+    /// feed. `None` when the page is the link already, or is not known.
+    pub fn alternate(&self) -> Option<String> {
+        let page = self
+            .apple_id
+            .filter(|id| *id > 0)
+            .map(|id| format!("https://podcasts.apple.com/podcast/id{id}"))?;
+        (self.link().as_deref() != Some(page.as_str())).then_some(page)
+    }
 }
 
 fn is_web_address(text: &str) -> bool {
@@ -237,11 +248,15 @@ fn library_or(copy: Option<&Path>) -> anyhow::Result<Vec<Show>> {
     }
 }
 
-/// The links of the shows you follow, for `--followed`.
-pub fn followed_links() -> anyhow::Result<Vec<String>> {
+/// The links of the shows you follow, for `--followed`: each with the
+/// address to try when it cannot be read.
+pub fn followed_links() -> anyhow::Result<Vec<(String, Option<String>)>> {
     let shows = library()?;
     let followed: Vec<&Show> = shows.iter().filter(|show| show.followed).collect();
-    let links: Vec<String> = followed.iter().filter_map(|show| show.link()).collect();
+    let links: Vec<(String, Option<String>)> = followed
+        .iter()
+        .filter_map(|show| Some((show.link()?, show.alternate())))
+        .collect();
     if links.is_empty() {
         bail!(
             "the Podcasts app's library holds no show that you follow (`fincast shows --all` \
@@ -274,16 +289,19 @@ fn links_file(shows: &[&Show]) -> String {
     let mut text = String::from(
         "# Shows from Apple Podcasts, written by `fincast shows --links`.\n\
          # Delete the shows you do not want on the headphones, then:\n\
-         #   fincast convert --from-file THIS-FILE --since 7d\n",
+         #   fincast convert --from-file THIS-FILE --since 7d\n\
+         # A second address on a line is the show's page at Apple: it is asked for the\n\
+         # show's current feed when the first address no longer works.\n",
     );
     for show in shows {
         // A `#` in a title would be fine here (the whole line is a comment),
         // a line break would not.
         let title = show.title.replace(['\n', '\r'], " ");
         text.push_str(&format!("\n# {title}\n"));
-        match show.link() {
-            Some(link) => text.push_str(&format!("{link}\n")),
-            None => text.push_str("# (no public feed address in the library)\n"),
+        match (show.link(), show.alternate()) {
+            (Some(link), Some(page)) => text.push_str(&format!("{link} {page}\n")),
+            (Some(link), None) => text.push_str(&format!("{link}\n")),
+            (None, _) => text.push_str("# (no public feed address in the library)\n"),
         }
     }
     text
@@ -515,6 +533,23 @@ mod tests {
                 apple_id: None,
                 followed: true,
             },
+            // With Apple's number of the show, its page is where to ask
+            // when the feed address stops working.
+            Show {
+                title: "A Quiet Hour".to_owned(),
+                author: None,
+                feed: Some("https://example.org/quiet.xml".to_owned()),
+                apple_id: Some(1234567890),
+                followed: true,
+            },
+            // The page is the link itself: nothing else to try.
+            Show {
+                title: "Page Only".to_owned(),
+                author: None,
+                feed: None,
+                apple_id: Some(1234567891),
+                followed: true,
+            },
         ];
         let refs: Vec<&Show> = shows.iter().collect();
         let text = links_file(&refs);
@@ -523,6 +558,13 @@ mod tests {
             .lines()
             .filter(|line| !line.starts_with('#') && !line.is_empty())
             .collect();
-        assert_eq!(links, ["https://example.org/laps.xml"]);
+        assert_eq!(
+            links,
+            [
+                "https://example.org/laps.xml",
+                "https://example.org/quiet.xml https://podcasts.apple.com/podcast/id1234567890",
+                "https://podcasts.apple.com/podcast/id1234567891",
+            ]
+        );
     }
 }

@@ -8,6 +8,7 @@
 #                          else FAKE_YTDLP_DEFAULT_MEDIA (default tone-3s.m4a)
 #   FAKE_YTDLP_FAIL_MATCH  downloads of URLs containing this text fail
 #   FAKE_YTDLP_ERROR       resolving fails with this message on stderr
+#   FAKE_YTDLP_ERROR_MATCH only URLs containing this text fail to resolve
 #   FAKE_YTDLP_LOG         every invocation is appended to this file
 #   FAKE_YTDLP_RESOLVE_SECONDS  resolving takes this long; its end is logged
 #                          as "done URL", to see which runs overlapped
@@ -36,8 +37,12 @@ done
 
 if [ "$mode" = json ]; then
   if [ -n "${FAKE_YTDLP_ERROR:-}" ]; then
-    echo "ERROR: $FAKE_YTDLP_ERROR" >&2
-    exit 1
+    case "$url" in
+      *"${FAKE_YTDLP_ERROR_MATCH:-}"*)
+        echo "ERROR: $FAKE_YTDLP_ERROR" >&2
+        exit 1
+        ;;
+    esac
   fi
   if [ -n "${FAKE_YTDLP_RESOLVE_SECONDS:-}" ]; then
     sleep "$FAKE_YTDLP_RESOLVE_SECONDS"

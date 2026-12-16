@@ -185,6 +185,11 @@ pub struct SelectArgs {
     #[arg(long)]
     pub followed: bool,
 
+    /// Not an option: for a link of `--followed`, the address to try when
+    /// the link cannot be read (the show's page at Apple).
+    #[arg(skip)]
+    pub alternates: Vec<(String, String)>,
+
     /// Which backend resolves and downloads.
     #[arg(long, value_enum, default_value_t)]
     pub backend: BackendArg,
