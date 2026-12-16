@@ -218,7 +218,8 @@ the browser, so to the site it is someone watching the video. It takes as long a
 the video is, and it needs macOS 14.2 or later. The download path stays as it
 is; recording is only used when you ask for it. A page that plays one song
 after another, such as a mix YouTube makes for your account, becomes one MP3
-per song with `--tracks` (with the songs' titles when Firefox plays it).
+per song with `--tracks`, each as soon as the song is over (with the songs'
+titles when Firefox plays it).
 Everything else, including what it cannot do and what is still untested, is in
 [docs/record.md](docs/record.md).
 
