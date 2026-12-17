@@ -32,4 +32,5 @@
 
 - [Trying fincast out](testing.md)
 - [Development](development.md)
+- [Releasing](releasing.md)
 - [Licensing](licensing.md)

@@ -13,7 +13,7 @@ exercise the real yt-dlp + ffmpeg pipeline offline:
 
 ```
 bash scripts/serve-fixture-feed.sh 8765 &
-cargo run -p fincast-cli -- convert http://127.0.0.1:8765/feed.xml -o /tmp/out
+cargo run -p fincast -- convert http://127.0.0.1:8765/feed.xml -o /tmp/out
 ```
 
 Container mode is tested offline against a stand-in engine (`tests/cli.rs`,
@@ -23,8 +23,13 @@ fixture feed through it.
 Layout: `crates/fincast-core` (pure, builds for WebAssembly: models, pipeline
 traits, naming, tagging, manifest), `fincast-sources` (native resolvers; today
 the Apple feed lookup), `fincast-audio` (ffmpeg transcoding, tagged MP3
-writing), `fincast-ytdlp` (yt-dlp backend), `fincast-cli` (the `fincast`
-binary).
+writing), `fincast-capture` (recording), `fincast-ytdlp` (yt-dlp backend),
+`fincast-cli` (the `fincast` binary; its package is named `fincast`, which is
+what `cargo install fincast` and `cargo run -p fincast` ask for).
+
+Each crate folder has a `README.md`, which is the crate's page on crates.io,
+and links to the two licence files at the top of the repository. How a
+version gets to GitHub and crates.io is in [Releasing](releasing.md).
 
 ## The documentation site
 

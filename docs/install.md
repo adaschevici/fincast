@@ -1,10 +1,23 @@
 # Install
 
-You need **Rust** to build fincast (<https://rustup.rs>). From a checkout of
-this repository:
+You need **Rust** to build fincast (<https://rustup.rs>, version 1.89 or
+newer):
 
 ```
-cargo install --path crates/fincast-cli
+cargo install --locked fincast
+```
+
+This fetches fincast from [crates.io](https://crates.io/crates/fincast) and
+builds it on your computer; the same line updates it later. `--locked` uses
+the versions of the other crates that fincast was tested with. The build needs
+a C compiler: on a Mac the Xcode command line tools (`xcode-select --install`),
+which also build the recorder for `fincast record`; on Linux for example
+`sudo apt install build-essential`.
+
+From a checkout of the repository instead:
+
+```
+cargo install --locked --path crates/fincast-cli
 ```
 
 fincast drives three programs it did not write: yt-dlp, ffmpeg and Deno. Pick

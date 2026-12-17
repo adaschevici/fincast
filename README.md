@@ -50,12 +50,13 @@ bot checks. See [What fincast will not do](docs/limits.md).
 
 ## Install
 
-You need **Rust** to build fincast (<https://rustup.rs>). From a checkout of
-this repository:
+You need **Rust** to build fincast (<https://rustup.rs>):
 
 ```
-cargo install --path crates/fincast-cli
+cargo install --locked fincast
 ```
+
+(From a checkout of this repository: `cargo install --locked --path crates/fincast-cli`.)
 
 fincast drives three programs it did not write: yt-dlp, ffmpeg and Deno. They
 can live in a container that fincast builds itself, so that only Docker has to
@@ -102,7 +103,7 @@ built into a website (see [docs/development.md](docs/development.md#the-document
 | Accounts | [A separate login for fincast](docs/login.md) · [Recording instead of downloading](docs/record.md) (macOS) |
 | Running it elsewhere | [The tools in a container](docs/container.md) · [GitHub Action](docs/github-action.md) |
 | Reference | [Commands](docs/commands.md) · [Configuration](docs/configuration.md) · [Completion with the Tab key](docs/completion.md) · [Cleaning up](docs/clean.md) |
-| Project | [What fincast will not do](docs/limits.md) · [Trying fincast out](docs/testing.md) · [Development](docs/development.md) · [Licensing](docs/licensing.md) |
+| Project | [What fincast will not do](docs/limits.md) · [Trying fincast out](docs/testing.md) · [Development](docs/development.md) · [Releasing](docs/releasing.md) · [Licensing](docs/licensing.md) |
 
 ## What it will not do
 
