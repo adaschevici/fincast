@@ -1,0 +1,141 @@
+name: Release
+
+# Pushing a version tag makes a release:
+#
+#   git tag -s v0.2.21 -m "fincast 0.2.21"
+#   git push origin v0.2.21
+#
+#   1. check          the tag names the version in Cargo.toml and sits on main,
+#                     the tests pass, and every crate builds from its package
+#   2. github-release the release on GitHub, with the tag's source attached
+#   3. crates-io      the crates on crates.io, so that
+#                     `cargo install --locked fincast` gets this version
+#
+# What has to be set up once (a crates.io account, the "crates-io" environment
+# of this repository) and what to do when a step fails: docs/releasing.md.
+#
+# A version on crates.io can never be changed or replaced. Give the
+# "crates-io" environment a required reviewer and step 3 waits for a click.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check the tag, the tests and the packages
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Everything, to see whether the tag is part of main.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12
+        with:
+          toolchain: stable
+      - name: The tag names the version in Cargo.toml and sits on main
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # "path+file:///…/crates/fincast-cli#fincast@0.2.21" or "…#0.2.21"
+          id="$(cargo pkgid --locked -p fincast)"
+          version="${id##*[#@]}"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag is $TAG, but Cargo.toml says $version (so the tag would be v$version)."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The commit of $TAG is not part of main."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          echo "FINCAST_REQUIRE_FFMPEG=1" >> "$GITHUB_ENV"
+      - run: cargo test --workspace --locked
+      # Packs every crate the way crates.io would get it and builds it from
+      # that package. Nothing is uploaded.
+      - run: cargo publish --workspace --dry-run --locked
+
+  github-release:
+    name: Release on GitHub
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          # When this workflow is run again after a failure further down.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "The release $TAG is already there." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "Install or update:"
+            echo
+            echo '```'
+            echo "cargo install --locked fincast"
+            echo '```'
+            echo
+            echo "Documentation: <https://adaschevici.github.io/fincast/>"
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --verify-tag --title "fincast $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+
+  crates-io:
+    name: Publish to crates.io
+    needs: [check, github-release]
+    runs-on: ubuntu-latest
+    # The environment holds what may publish: at first a crates.io token as
+    # the secret CARGO_REGISTRY_TOKEN, later nothing at all (crates.io's
+    # Trusted Publishing names this environment). See docs/releasing.md.
+    environment: crates-io
+    permissions:
+      contents: read
+      # For Trusted Publishing: lets this job prove to crates.io which
+      # repository and workflow it is.
+      id-token: write
+    env:
+      HAS_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12
+        with:
+          toolchain: stable
+      # Without a stored token, ask crates.io for one that lasts 30 minutes.
+      - name: Trusted Publishing
+        id: auth
+        if: env.HAS_TOKEN != 'true'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish the crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.auth.outputs.token }}
+        run: bash scripts/publish-crates.sh
