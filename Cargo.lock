@@ -578,33 +578,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
-name = "fincast-audio"
-version = "0.2.20"
-dependencies = [
- "async-trait",
- "fincast-core",
- "id3",
- "serde",
- "serde_json",
- "symphonia",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "fincast-capture"
-version = "0.2.20"
-dependencies = [
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tracing",
-]
-
-[[package]]
-name = "fincast-cli"
+name = "fincast"
 version = "0.2.20"
 dependencies = [
  "anyhow",
@@ -630,6 +604,32 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-width",
+]
+
+[[package]]
+name = "fincast-audio"
+version = "0.2.20"
+dependencies = [
+ "async-trait",
+ "fincast-core",
+ "id3",
+ "serde",
+ "serde_json",
+ "symphonia",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "fincast-capture"
+version = "0.2.20"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]

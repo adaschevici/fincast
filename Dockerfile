@@ -13,7 +13,7 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p fincast-cli \
+    cargo build --release --locked -p fincast \
  && cp target/release/fincast /fincast
 
 FROM ${TOOLS_IMAGE}

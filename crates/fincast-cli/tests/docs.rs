@@ -153,6 +153,65 @@ fn pages_link_only_inside_docs() {
     }
 }
 
+/// The address of the website, as the pages on crates.io link to it.
+const SITE: &str = "https://adaschevici.github.io/fincast/";
+
+/// Each crate has a `README.md` that crates.io shows as the crate's page.
+/// Nothing of the repository is next to it there, so every link has to be a
+/// whole address; and where it leads to the website, to a page and a heading
+/// that exist.
+#[test]
+fn the_pages_shown_on_crates_io_link_with_whole_addresses() {
+    let crates = repo().join("crates");
+    let mut broken = Vec::new();
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&crates).unwrap() {
+        let folder = entry.unwrap().path();
+        if !folder.join("Cargo.toml").is_file() {
+            continue;
+        }
+        let file = folder.join("README.md");
+        let name = file
+            .strip_prefix(repo())
+            .unwrap_or(&file)
+            .display()
+            .to_string();
+        seen += 1;
+        for target in targets(&read(&file)) {
+            if !target.starts_with("https://") {
+                broken.push(format!("{name}: {target} (not a whole address)"));
+                continue;
+            }
+            let Some(rest) = target.strip_prefix(SITE) else {
+                continue;
+            };
+            let (path, fragment) = match rest.split_once('#') {
+                Some((path, fragment)) => (path, Some(fragment)),
+                None => (rest, None),
+            };
+            // The website has every page of docs/ as .html and every other
+            // file under its own name; its first page is docs/README.md.
+            let source = match path.strip_suffix(".html") {
+                Some(page) => format!("{page}.md"),
+                None if path.is_empty() => "README.md".to_string(),
+                None => path.to_string(),
+            };
+            let aim = repo().join("docs").join(&source);
+            if !aim.is_file() {
+                broken.push(format!("{name}: {target} (no docs/{source})"));
+                continue;
+            }
+            if let Some(fragment) = fragment
+                && !anchors(&read(&aim)).contains(fragment)
+            {
+                broken.push(format!("{name}: {target} (no such heading)"));
+            }
+        }
+    }
+    assert!(seen > 0);
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
 #[test]
 fn headings_get_the_addresses_links_use() {
     assert_eq!(anchor(" `convert` options"), "convert-options");

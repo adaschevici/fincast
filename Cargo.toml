@@ -8,6 +8,8 @@ edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 authors = ["The fincast contributors"]
+repository = "https://github.com/adaschevici/fincast"
+homepage = "https://adaschevici.github.io/fincast/"
 
 [workspace.dependencies]
 fincast-core = { path = "crates/fincast-core", version = "0.2.20" }

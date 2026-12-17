@@ -68,7 +68,7 @@ jobs:
       # `fincast login` against the runner's real Chrome and a local page.
       - name: Login flow with a real Chrome
         if: runner.os == 'Linux'
-        run: cargo test -p fincast-cli --locked --test cli -- --ignored real_chrome
+        run: cargo test -p fincast --locked --test cli -- --ignored real_chrome
 
   wasm:
     name: wasm32 check (fincast-core)
@@ -133,7 +133,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --locked -p fincast-cli
+      - run: cargo build --locked -p fincast
       # The same first-run test users are pointed to: builds the tools image,
       # updates it, and converts the fixture podcast and video through it.
       - name: Smoke test

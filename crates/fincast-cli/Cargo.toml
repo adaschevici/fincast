@@ -1,11 +1,15 @@
 [package]
-name = "fincast-cli"
+name = "fincast"
 description = "fincast command line: podcasts, YouTube and LinkedIn to ordered MP3 folders for a Shokz OpenSwim Pro"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+documentation = "https://adaschevici.github.io/fincast/"
 keywords = ["podcast", "mp3", "yt-dlp", "shokz", "audio"]
 categories = ["command-line-utilities", "multimedia::audio"]
 
