@@ -25,10 +25,11 @@ smart-punctuation = false
 # The address of the site below its host, for the "page not found" page. With
 # GitHub Pages that is the repository's name.
 site-url = "/fincast/"
-# Fill these in with the repository's address to get a link to it and a
-# "suggest an edit" button on every page:
-# git-repository-url = "https://github.com/OWNER/fincast"
-# edit-url-template = "https://github.com/OWNER/fincast/edit/main/docs/{path}"
+# The link to the repository and the "suggest an edit" button on every page.
+# {path} is the page's path from this folder ("../docs/install.md"), so the
+# address names this folder and the browser shortens it to docs/install.md.
+git-repository-url = "https://github.com/adaschevici/fincast"
+edit-url-template = "https://github.com/adaschevici/fincast/edit/main/site/{path}"
 
 [output.html.playground]
 runnable = false

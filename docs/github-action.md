@@ -39,7 +39,7 @@ with the MP3 folders.
        timeout-minutes: 180
        steps:
          - uses: dtolnay/rust-toolchain@stable
-         - uses: OWNER/fincast@main
+         - uses: adaschevici/fincast@main
            with:
              urls: ${{ inputs.urls }}
              profile: ${{ inputs.profile }}
@@ -105,7 +105,7 @@ and in the step:
 ```yaml
         - uses: actions/checkout@v7
         - uses: dtolnay/rust-toolchain@stable
-        - uses: OWNER/fincast@main
+        - uses: adaschevici/fincast@main
           with:
             urls: ${{ inputs.urls }}
             urls-file: ${{ github.event_name == 'schedule' && 'feeds.txt' || '' }}
