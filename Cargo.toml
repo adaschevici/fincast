@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.20"
+version = "0.2.21"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -12,11 +12,11 @@ repository = "https://github.com/adaschevici/fincast"
 homepage = "https://adaschevici.github.io/fincast/"
 
 [workspace.dependencies]
-fincast-core = { path = "crates/fincast-core", version = "0.2.20" }
-fincast-sources = { path = "crates/fincast-sources", version = "0.2.20" }
-fincast-audio = { path = "crates/fincast-audio", version = "0.2.20" }
-fincast-capture = { path = "crates/fincast-capture", version = "0.2.20" }
-fincast-ytdlp = { path = "crates/fincast-ytdlp", version = "0.2.20" }
+fincast-core = { path = "crates/fincast-core", version = "0.2.21" }
+fincast-sources = { path = "crates/fincast-sources", version = "0.2.21" }
+fincast-audio = { path = "crates/fincast-audio", version = "0.2.21" }
+fincast-capture = { path = "crates/fincast-capture", version = "0.2.21" }
+fincast-ytdlp = { path = "crates/fincast-ytdlp", version = "0.2.21" }
 
 anyhow = "1"
 async-trait = "0.1"
