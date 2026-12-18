@@ -1,6 +1,0 @@
-# Podcast feeds for scheduled runs of .github/workflows/convert.yml.
-# One URL per line: Apple Podcasts show links or RSS feed URLs.
-# Lines starting with # are ignored.
-#
-# https://podcasts.apple.com/us/podcast/example-show/id1234567890
-# https://feeds.example.org/show.xml

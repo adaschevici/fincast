@@ -92,8 +92,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-  action:
-    name: Action end to end (real yt-dlp, local feed)
+
+  end-to-end:
+    name: End to end (real yt-dlp on the runner, local feed)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,22 +103,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12
         with:
           toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install ffmpeg and yt-dlp
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pipx install "yt-dlp[default]"
+      - run: cargo build --locked -p fincast
       - name: Serve the fixture podcast feed locally
         run: bash scripts/serve-fixture-feed.sh 8765 &
-      - uses: ./
-        id: fincast
-        with:
-          urls: http://127.0.0.1:8765/feed.xml
-          output: out
-          artifact-name: ci-fixture-mp3-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: "1"
-          fail-on-partial: "true"
-      - name: Check the result
-        env:
-          FILES: ${{ steps.fincast.outputs.files }}
+      - name: Convert
         run: |
-          test "$FILES" = "3"
+          ./target/debug/fincast doctor || true
+          ./target/debug/fincast convert http://127.0.0.1:8765/feed.xml -o out
+      - name: Check the result
+        run: |
           ls -la "out/01 Fincast Fixture Show"
+          test "$(find out -type f -name '*.mp3' | wc -l)" = "3"
           test -f "out/01 Fincast Fixture Show/001 - Episode 1 Hello World.mp3"
           test -f "out/01 Fincast Fixture Show/002 - Episode 2 Already small.mp3"
           test -f "out/01 Fincast Fixture Show/003 - Episode 3 Uber Wasser - Finale.mp3"
