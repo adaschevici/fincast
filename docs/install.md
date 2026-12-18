@@ -62,6 +62,4 @@ video served from your own machine, reporting each step as PASS or FAIL. See
 [Trying fincast out](testing.md).
 
 No Rust either? `bash scripts/fincast-docker.sh` runs fincast itself in a
-container ([Keeping the tools in a container](container.md#alternative-fincast-inside-the-container-too)),
-and the [GitHub Action](github-action.md) runs in the cloud and hands you a zip
-of MP3 folders.
+container ([Keeping the tools in a container](container.md#alternative-fincast-inside-the-container-too)).

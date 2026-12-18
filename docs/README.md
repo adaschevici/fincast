@@ -26,9 +26,9 @@ fincast is for personal offline listening of content you have the right to
 access. It **never circumvents DRM** and never works around sign-in walls or
 bot checks. See [What fincast will not do](limits.md).
 
-> **Status: first version (0.2).** The command line tool and the GitHub Action
-> work by driving `yt-dlp` and `ffmpeg`, either installed on your computer or
-> kept in a container. On a Mac, `fincast record` can play a video in a browser
+> **Status: first version (0.2).** The command line tool works by driving
+> `yt-dlp` and `ffmpeg`, either installed on your computer or kept in a
+> container. On a Mac, `fincast record` can play a video in a browser
 > and record it instead of downloading it (a prototype, see
 > [Recording instead of downloading](record.md)). Native Rust backends and the
 > browser extension come next.
@@ -63,7 +63,6 @@ bot checks. See [What fincast will not do](limits.md).
 | reorder, rename or delete what you converted | [Looking after the output folder](library.md) |
 | convert content that needs your account | [A separate login for fincast](login.md) |
 | record a video while it plays (macOS) | [Recording instead of downloading](record.md) |
-| convert on GitHub's servers, with nothing installed | [Running fincast as a GitHub Action](github-action.md) |
 | look up a command or a setting | [Commands](commands.md), [Configuration](configuration.md) |
 
 fincast is open source under the MIT or the Apache 2.0 license, at your

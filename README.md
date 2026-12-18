@@ -24,9 +24,9 @@ fincast is for personal offline listening of content you have the right to
 access. It **never circumvents DRM** and never works around sign-in walls or
 bot checks. See [What fincast will not do](docs/limits.md).
 
-> **Status: first version (0.2).** The command line tool and the GitHub Action
-> work by driving `yt-dlp` and `ffmpeg`, either installed on your computer or
-> kept in a container. On a Mac, `fincast record` can play a video in a browser
+> **Status: first version (0.2).** The command line tool works by driving
+> `yt-dlp` and `ffmpeg`, either installed on your computer or kept in a
+> container. On a Mac, `fincast record` can play a video in a browser
 > and record it instead of downloading it (a prototype, see
 > [docs/record.md](docs/record.md)). Native Rust backends and the
 > browser extension come next.
@@ -101,7 +101,7 @@ built into a website (see [docs/development.md](docs/development.md#the-document
 | Converting | [Links and options](docs/convert.md) · [Choosing the episodes yourself](docs/pick.md) · [The shows you follow in Apple Podcasts](docs/followed-shows.md) |
 | The headphones | [Copying to the device](docs/sync.md) · [Looking after the output folder](docs/library.md) · [Device notes](docs/device-notes.md) |
 | Accounts | [A separate login for fincast](docs/login.md) · [Recording instead of downloading](docs/record.md) (macOS) |
-| Running it elsewhere | [The tools in a container](docs/container.md) · [GitHub Action](docs/github-action.md) |
+| Containers | [The tools in a container](docs/container.md) |
 | Reference | [Commands](docs/commands.md) · [Configuration](docs/configuration.md) · [Completion with the Tab key](docs/completion.md) · [Cleaning up](docs/clean.md) |
 | Project | [What fincast will not do](docs/limits.md) · [Trying fincast out](docs/testing.md) · [Development](docs/development.md) · [Releasing](docs/releasing.md) · [Licensing](docs/licensing.md) |
 

@@ -17,7 +17,6 @@
 - [A separate login for fincast](login.md)
 - [Recording instead of downloading](record.md)
 - [Cleaning up after an interrupted run](clean.md)
-- [Running fincast as a GitHub Action](github-action.md)
 
 # Reference
 

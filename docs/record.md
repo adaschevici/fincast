@@ -69,8 +69,8 @@ protected are refused for recording too.
   or `browser` in the config file chooses another.
 - Permission to record sound, which macOS asks for once (below).
 
-Recording does not work in the GitHub Action or in the all-in-one container:
-there is no browser window and no sound system there. ffmpeg can still run in
+Recording does not work in the all-in-one container: there is no browser
+window and no sound system there. ffmpeg can still run in
 the tools container (`--tools container`): the recording is made on the Mac
 and only the temporary sound file is handed to the container.
 

@@ -128,8 +128,9 @@ to, and fincast does not disguise itself to get around that.
   run never gets the LinkedIn login, and a podcast run gets neither.
 - Not on Windows yet. On Linux, a Firefox installed as a snap may not be able
   to use the temporary profile; pass `--browser` with another browser.
-- On the GitHub Action, keep using the `FINCAST_COOKIES` secret; there is no
-  browser there to log in with.
+- Where there is no browser to log in with (a server, a scheduled job), hand
+  over your cookies in the `FINCAST_COOKIES` variable instead; see
+  [Configuration](configuration.md).
 
 ## To verify with a real account
 

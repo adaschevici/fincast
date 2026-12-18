@@ -2,7 +2,7 @@
 //!
 //! Everything in this crate must build for `wasm32-unknown-unknown`: no
 //! `std::process`, no `std::fs`, no tokio types. Front ends (CLI, browser
-//! extension, GitHub Action) plug their own backends into the pipeline traits.
+//! extension) plug their own backends into the pipeline traits.
 //!
 //! Pipeline: Resolve → Plan → Acquire → Transcode → Tag → Name → Sink.
 

@@ -140,7 +140,7 @@ fn share_cookies(source: &Path, work: &Path, name: &str) -> anyhow::Result<PathB
 /// The user's opt-in cookies, as a file yt-dlp can read.
 ///
 /// Either `--cookies FILE` / `FINCAST_COOKIES_FILE`, or the cookies.txt
-/// *content* in `FINCAST_COOKIES` (how a GitHub Actions secret arrives). The
+/// *content* in `FINCAST_COOKIES` (how a CI secret arrives). The
 /// content is written to a private temporary file that is deleted on exit and
 /// is never logged.
 pub struct Cookies {

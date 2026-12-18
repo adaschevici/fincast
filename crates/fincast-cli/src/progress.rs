@@ -1,5 +1,5 @@
 //! Progress output: a spinner on a terminal, plain lines otherwise (so
-//! GitHub Actions logs stay readable).
+//! the logs of a CI run stay readable).
 
 use std::io::IsTerminal;
 use std::time::Duration;

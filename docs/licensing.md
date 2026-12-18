@@ -21,8 +21,8 @@ debugging pipe to Chromium-based browsers.
 ## External programs (not part of fincast)
 
 fincast starts these as separate processes. They are installed by the user (or
-by the GitHub Action onto the runner, or by the container build onto the
-user's own machine) and are **not** distributed with fincast:
+by the container build onto the user's own machine) and are **not**
+distributed with fincast:
 
 | Program | License | Note |
 |---|---|---|
